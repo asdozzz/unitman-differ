@@ -60,7 +60,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	data, err := fs.ReadFile(web.Assets, "index.html")
 	if err != nil {
 		log.Printf("read embedded index.html: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeMessage(w, r, http.StatusInternalServerError, "error.internal")
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -106,12 +106,12 @@ func staticContentType(name string) string {
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("file")
 	if !validStaticName(name) {
-		writeError(w, http.StatusNotFound, "not found")
+		writeMessage(w, r, http.StatusNotFound, "error.notFound")
 		return
 	}
 	data, err := fs.ReadFile(web.Assets, "static/"+name)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "not found")
+		writeMessage(w, r, http.StatusNotFound, "error.notFound")
 		return
 	}
 	contentType := staticContentType(name)
@@ -128,7 +128,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	projects, err := s.ws.Projects()
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	resp := struct {
@@ -148,12 +148,12 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	project := query.Get("project")
 	if project == "" {
-		writeError(w, http.StatusBadRequest, "missing project")
+		writeMessage(w, r, http.StatusBadRequest, "error.missingProject")
 		return
 	}
 	rel, entries, err := s.ws.ListDir(project, query.Get("path"))
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	resp := struct {
@@ -170,12 +170,12 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	project, relPath := query.Get("project"), query.Get("path")
 	if project == "" || relPath == "" {
-		writeError(w, http.StatusBadRequest, "missing project or path")
+		writeMessage(w, r, http.StatusBadRequest, "error.missingProjectOrPath")
 		return
 	}
 	preview, err := s.ws.Preview(project, relPath)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, preview)
@@ -185,32 +185,32 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	project, relPath := query.Get("project"), query.Get("path")
 	if project == "" || relPath == "" {
-		writeError(w, http.StatusBadRequest, "missing project or path")
+		writeMessage(w, r, http.StatusBadRequest, "error.missingProjectOrPath")
 		return
 	}
 	f, info, clean, err := s.ws.OpenPath(project, relPath)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	defer f.Close()
 	if !info.Mode().IsRegular() {
-		writeError(w, http.StatusBadRequest, "not a regular file")
+		writeMessage(w, r, http.StatusBadRequest, "error.notRegularFile")
 		return
 	}
 	header := make([]byte, 512)
 	n, err := io.ReadFull(f, header)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	mimeType := filetype.ImageMIME(header[:n])
 	if mimeType == "" {
-		writeError(w, http.StatusUnsupportedMediaType, "not an inline image")
+		writeMessage(w, r, http.StatusUnsupportedMediaType, "error.notInlineImage")
 		return
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", mimeType)
@@ -221,17 +221,17 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	project, relPath := query.Get("project"), query.Get("path")
 	if project == "" || relPath == "" {
-		writeError(w, http.StatusBadRequest, "missing project or path")
+		writeMessage(w, r, http.StatusBadRequest, "error.missingProjectOrPath")
 		return
 	}
 	f, info, clean, err := s.ws.OpenPath(project, relPath)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	defer f.Close()
 	if !info.Mode().IsRegular() {
-		writeError(w, http.StatusBadRequest, "not a regular file")
+		writeMessage(w, r, http.StatusBadRequest, "error.notRegularFile")
 		return
 	}
 	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(clean)})
@@ -247,33 +247,33 @@ func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	projectID := query.Get("project")
 	if projectID == "" {
-		writeError(w, http.StatusBadRequest, "missing project")
+		writeMessage(w, r, http.StatusBadRequest, "error.missingProject")
 		return
 	}
 	project, err := s.ws.Project(projectID)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	projectRoot, err := s.ws.ProjectFS(projectID)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	defer projectRoot.Close()
 	clean, err := safefs.CleanRel(query.Get("path"))
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	f, info, err := projectRoot.Open(clean)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	f.Close()
 	if !info.IsDir() && !info.Mode().IsRegular() {
-		writeError(w, http.StatusBadRequest, "not a regular file or directory")
+		writeMessage(w, r, http.StatusBadRequest, "error.notRegularFileOrDirectory")
 		return
 	}
 	baseName := project.Name
@@ -299,7 +299,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	q := strings.TrimSpace(query.Get("q"))
 	if q == "" {
-		writeError(w, http.StatusBadRequest, "missing query")
+		writeMessage(w, r, http.StatusBadRequest, "error.missingQuery")
 		return
 	}
 	roots := make([]search.Root, 0)
@@ -321,22 +321,22 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if projectID := query.Get("project"); projectID != "" {
 		project, err := s.ws.Project(projectID)
 		if err != nil {
-			writeWorkspaceError(w, err)
+			writeWorkspaceError(w, r, err)
 			return
 		}
 		if err := addRoot(project); err != nil {
-			writeWorkspaceError(w, err)
+			writeWorkspaceError(w, r, err)
 			return
 		}
 	} else {
 		projects, err := s.ws.Projects()
 		if err != nil {
-			writeWorkspaceError(w, err)
+			writeWorkspaceError(w, r, err)
 			return
 		}
 		for _, project := range projects {
 			if err := addRoot(project); err != nil {
-				writeWorkspaceError(w, err)
+				writeWorkspaceError(w, r, err)
 				return
 			}
 		}
@@ -354,12 +354,12 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get("project")
 	if projectID == "" {
-		writeError(w, http.StatusBadRequest, "missing project")
+		writeMessage(w, r, http.StatusBadRequest, "error.missingProject")
 		return
 	}
 	project, err := s.ws.Project(projectID)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	type fileChangeResponse struct {
@@ -379,7 +379,7 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	projectRoot, err := s.ws.ProjectFS(projectID)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	defer projectRoot.Close()
@@ -405,21 +405,21 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	projectID, relPath := query.Get("project"), query.Get("path")
 	if projectID == "" || relPath == "" {
-		writeError(w, http.StatusBadRequest, "missing project or path")
+		writeMessage(w, r, http.StatusBadRequest, "error.missingProjectOrPath")
 		return
 	}
 	project, err := s.ws.Project(projectID)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	if !project.HasGit {
-		writeError(w, http.StatusBadRequest, "not a git repository")
+		writeMessage(w, r, http.StatusBadRequest, "error.notGitRepository")
 		return
 	}
 	projectRoot, err := s.ws.ProjectFS(projectID)
 	if err != nil {
-		writeWorkspaceError(w, err)
+		writeWorkspaceError(w, r, err)
 		return
 	}
 	defer projectRoot.Close()
@@ -436,13 +436,13 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if change == nil {
-		writeError(w, http.StatusNotFound, "file has no changes")
+		writeMessage(w, r, http.StatusNotFound, "error.fileNoChanges")
 		return
 	}
 	diff, err := s.git.Diff(r.Context(), project.Dir, *change, projectRoot)
 	if err != nil {
 		if errors.Is(err, gitview.ErrUnsafePath) {
-			writeError(w, http.StatusBadRequest, "unsafe path")
+			writeMessage(w, r, http.StatusBadRequest, "error.unsafePath")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -454,17 +454,17 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, diff)
 }
 
-func writeWorkspaceError(w http.ResponseWriter, err error) {
+func writeWorkspaceError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, workspace.ErrInvalidPath):
-		writeError(w, http.StatusBadRequest, "invalid path")
+		writeMessage(w, r, http.StatusBadRequest, "error.invalidPath")
 	case errors.Is(err, workspace.ErrWrongType):
-		writeError(w, http.StatusBadRequest, "wrong file type")
+		writeMessage(w, r, http.StatusBadRequest, "error.wrongFileType")
 	case errors.Is(err, fs.ErrNotExist):
-		writeError(w, http.StatusNotFound, "not found")
+		writeMessage(w, r, http.StatusNotFound, "error.notFound")
 	default:
 		log.Printf("request error: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeMessage(w, r, http.StatusInternalServerError, "error.internal")
 	}
 }
 

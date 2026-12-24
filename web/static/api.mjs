@@ -1,3 +1,5 @@
+import { getLang, t } from './i18n.mjs';
+
 export class ApiError extends Error {
   constructor(message, status) {
     super(message);
@@ -21,7 +23,10 @@ async function request(path, params = {}, signal) {
   const response = await fetch(apiUrl(path, params), {
     cache: 'no-store',
     signal,
-    headers: { Accept: 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      'Accept-Language': getLang(),
+    },
   });
   const text = await response.text();
   let data = null;
@@ -35,7 +40,7 @@ async function request(path, params = {}, signal) {
   if (!response.ok) {
     const message = data && typeof data.error === 'string'
       ? data.error
-      : `Ошибка запроса (${response.status})`;
+      : t('errors.requestFailed', { status: response.status });
     throw new ApiError(message, response.status);
   }
   return data;

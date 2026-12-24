@@ -252,6 +252,53 @@ func TestAPIMethodNotAllowed(t *testing.T) {
 	}
 }
 
+func TestErrorMessagesLocalization(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/files", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("default status = %d, want 400", rec.Code)
+	}
+	var resp struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Error != "missing project" {
+		t.Fatalf("default error = %q, want English message", resp.Error)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/files", nil)
+	req.Header.Set("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("ru status = %d, want 400", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Error != "не указан проект" {
+		t.Fatalf("ru error = %q, want Russian message", resp.Error)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, queryTarget("/api/file", url.Values{"project": {"backend"}, "path": {"../secret.txt"}}), nil)
+	req.Header.Set("Accept-Language", "ru")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("ru traversal status = %d, want 400", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Error != "недопустимый путь" {
+		t.Fatalf("ru traversal error = %q, want Russian message", resp.Error)
+	}
+}
+
 func TestRawServesRaster(t *testing.T) {
 	h, _ := newServerTestHandler(t)
 	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/raw", url.Values{"project": {"backend"}, "path": {"pic.png"}}))

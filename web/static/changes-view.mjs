@@ -2,6 +2,7 @@ import { el, icon } from './dom.mjs';
 import { buildQuery } from './state.mjs';
 import { downloadUrl } from './api.mjs';
 import { changeBadge, changeLabel } from './format.mjs';
+import { t } from './i18n.mjs';
 
 function isPlainLeftClick(event) {
   return !event.defaultPrevented
@@ -47,8 +48,8 @@ function renderDiffPanel({ project, selectedPath, changes, diff, diffError }) {
       'div',
       { class: 'empty-state compact' },
       icon('file', 'empty-icon'),
-      el('h2', {}, 'Выберите файл'),
-      el('p', {}, 'Нажмите на файл в списке изменений слева, чтобы увидеть diff.'),
+      el('h2', {}, t('changes.chooseTitle')),
+      el('p', {}, t('changes.chooseText')),
     ));
     return panel;
   }
@@ -74,7 +75,7 @@ function renderDiffPanel({ project, selectedPath, changes, diff, diffError }) {
           'a',
           { class: 'btn btn-sm', href: downloadUrl(project.id, selectedPath) },
           icon('download'),
-          'Скачать',
+          t('common.download'),
         )
         : null,
     ),
@@ -86,19 +87,19 @@ function renderDiffPanel({ project, selectedPath, changes, diff, diffError }) {
     return panel;
   }
   if (!diff) {
-    panel.append(el('div', { class: 'diff-message' }, 'Загрузка…'));
+    panel.append(el('div', { class: 'diff-message' }, t('common.loading')));
     return panel;
   }
   if (diff.binary) {
-    panel.append(el('div', { class: 'diff-message' }, 'Бинарный файл — текстовый diff недоступен.'));
+    panel.append(el('div', { class: 'diff-message' }, t('changes.binary')));
     return panel;
   }
   if (diff.too_large) {
-    panel.append(el('div', { class: 'diff-message' }, 'Файл слишком большой для diff.'));
+    panel.append(el('div', { class: 'diff-message' }, t('changes.tooLarge')));
     return panel;
   }
   if (!diff.hunks || !diff.hunks.length) {
-    panel.append(el('div', { class: 'diff-message' }, 'Текстовых изменений нет.'));
+    panel.append(el('div', { class: 'diff-message' }, t('changes.noTextChanges')));
     return panel;
   }
   panel.append(renderDiffHunks(diff.hunks));
@@ -118,8 +119,8 @@ export function renderChangesView({
       'div',
       { class: 'empty-state' },
       icon('empty', 'empty-icon'),
-      el('h2', {}, 'Не git-репозиторий'),
-      el('p', {}, 'В этом проекте нет git-репозитория, поэтому изменений нет.'),
+      el('h2', {}, t('changes.notGitTitle')),
+      el('p', {}, t('changes.notGitText')),
     );
   }
 
@@ -129,8 +130,8 @@ export function renderChangesView({
       'div',
       { class: 'empty-state' },
       icon('empty', 'empty-icon'),
-      el('h2', {}, 'Изменений нет'),
-      el('p', {}, 'Рабочее дерево совпадает с последним коммитом. Новые файлы появятся после нажатия «Обновить».'),
+      el('h2', {}, t('changes.emptyTitle')),
+      el('p', {}, t('changes.emptyText')),
     );
   }
 
@@ -138,7 +139,7 @@ export function renderChangesView({
   list.append(el(
     'div',
     { class: 'change-list-head' },
-    el('span', { class: 'change-list-title' }, 'Изменения'),
+    el('span', { class: 'change-list-title' }, t('changes.listTitle')),
     el('span', { class: 'change-count' }, String(files.length)),
   ));
   const items = el('div', { class: 'change-list' });
@@ -151,8 +152,8 @@ export function renderChangesView({
       q: '',
     })}`;
     const flags = el('span', { class: 'change-flags' });
-    if (change.staged) flags.append(el('span', { class: 'change-flag' }, 'staged'));
-    if (change.unstaged) flags.append(el('span', { class: 'change-flag' }, 'unstaged'));
+    if (change.staged) flags.append(el('span', { class: 'change-flag' }, t('changes.staged')));
+    if (change.unstaged) flags.append(el('span', { class: 'change-flag' }, t('changes.unstaged')));
     const item = el(
       'a',
       {

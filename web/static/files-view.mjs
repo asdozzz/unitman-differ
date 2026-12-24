@@ -2,6 +2,7 @@ import { el, clear, icon } from './dom.mjs';
 import { buildQuery } from './state.mjs';
 import { rawUrl, downloadUrl, zipUrl } from './api.mjs';
 import { formatBytes } from './format.mjs';
+import { t } from './i18n.mjs';
 
 function hrefFor(state) {
   return `/${buildQuery(state)}`;
@@ -29,13 +30,13 @@ export function renderProjectList(projects, onOpenProject) {
   view.append(el(
     'div',
     { class: 'page-head' },
-    el('h1', {}, 'Проекты'),
+    el('h1', {}, t('projects.title')),
     el(
       'p',
       { class: 'muted' },
       projects.length
-        ? 'Выберите проект, чтобы посмотреть файлы и изменения.'
-        : 'В смонтированной директории пока нет проектов.',
+        ? t('projects.hint')
+        : t('projects.emptyHint'),
     ),
   ));
 
@@ -44,8 +45,8 @@ export function renderProjectList(projects, onOpenProject) {
       'div',
       { class: 'empty-state' },
       icon('empty', 'empty-icon'),
-      el('h2', {}, 'Пусто'),
-      el('p', {}, 'Добавьте папки с проектами в директорию и нажмите «Обновить».'),
+      el('h2', {}, t('projects.emptyTitle')),
+      el('p', {}, t('projects.emptyText')),
     ));
     return view;
   }
@@ -67,7 +68,7 @@ export function renderProjectList(projects, onOpenProject) {
       el('span', { class: 'project-name' }, project.name),
       project.git
         ? el('span', { class: 'badge badge-git' }, icon('branch'), project.branch || 'git')
-        : el('span', { class: 'badge' }, 'без git'),
+        : el('span', { class: 'badge' }, t('common.noGit')),
     );
     list.append(link);
   }
@@ -92,7 +93,7 @@ function renderEntries(parent, dir, depth, opts) {
           type: 'button',
           class: 'tree-toggle',
           'aria-expanded': expanded ? 'true' : 'false',
-          title: expanded ? 'Свернуть' : 'Развернуть',
+          title: expanded ? t('sidebar.collapse') : t('sidebar.expand'),
           onClick: () => opts.onToggleDir(entry.path),
         },
         icon(expanded ? 'chevronDown' : 'chevronRight', 'chevron'),
@@ -104,8 +105,8 @@ function renderEntries(parent, dir, depth, opts) {
         {
           class: 'tree-action icon-btn',
           href: zipUrl(opts.project.id, entry.path),
-          title: `Скачать «${entry.name}» в zip`,
-          'aria-label': `Скачать «${entry.name}» в zip`,
+          title: t('sidebar.downloadFolderTitle', { name: entry.name }),
+          'aria-label': t('sidebar.downloadFolderAria', { name: entry.name }),
         },
         icon('download'),
       );
@@ -114,7 +115,7 @@ function renderEntries(parent, dir, depth, opts) {
         if (opts.treeCache.has(entry.path)) {
           renderEntries(parent, entry.path, depth + 1, opts);
         } else {
-          parent.append(el('div', { class: 'tree-loading', style: treePadding(depth + 1) }, 'Загрузка…'));
+          parent.append(el('div', { class: 'tree-loading', style: treePadding(depth + 1) }, t('common.loading')));
         }
       }
     } else {
@@ -139,8 +140,8 @@ function renderEntries(parent, dir, depth, opts) {
         {
           class: 'tree-action icon-btn',
           href: downloadUrl(opts.project.id, entry.path),
-          title: `Скачать «${entry.name}»`,
-          'aria-label': `Скачать «${entry.name}»`,
+          title: t('sidebar.downloadFileTitle', { name: entry.name }),
+          'aria-label': t('sidebar.downloadFileAria', { name: entry.name }),
         },
         icon('download'),
       );
@@ -154,14 +155,14 @@ export function renderSidebar(container, opts) {
   container.append(el(
     'div',
     { class: 'sidebar-head' },
-    el('span', { class: 'sidebar-title' }, 'Файлы проекта'),
+    el('span', { class: 'sidebar-title' }, t('sidebar.filesTitle')),
     el(
       'a',
       {
         class: 'icon-btn',
         href: zipUrl(opts.project.id),
-        title: 'Скачать проект в zip',
-        'aria-label': 'Скачать проект в zip',
+        title: t('common.downloadProjectZip'),
+        'aria-label': t('common.downloadProjectZip'),
       },
       icon('download'),
     ),
@@ -179,7 +180,7 @@ export function renderSidebar(container, opts) {
 
 function renderTextPreview(content) {
   if (!content) {
-    return el('div', { class: 'file-panel' }, el('div', { class: 'empty-file' }, 'Пустой файл'));
+    return el('div', { class: 'file-panel' }, el('div', { class: 'empty-file' }, t('file.empty')));
   }
   const lines = content.split('\n');
   if (lines.length && lines[lines.length - 1] === '') lines.pop();
@@ -207,7 +208,7 @@ function renderEmptyState(iconName, title, text) {
 
 export function renderFilePreview({ project, path, preview, fileError }) {
   if (fileError) {
-    return el('section', { class: 'file-section' }, renderEmptyState('file', 'Файл недоступен', fileError));
+    return el('section', { class: 'file-section' }, renderEmptyState('file', t('file.unavailableTitle'), fileError));
   }
   if (!path) {
     return el(
@@ -215,18 +216,18 @@ export function renderFilePreview({ project, path, preview, fileError }) {
       { class: 'file-section' },
       renderEmptyState(
         'file',
-        'Выберите файл',
-        'Файлы проекта находятся в дереве слева. Кнопка «Обновить» подтянет новые файлы и изменения.',
+        t('file.chooseTitle'),
+        t('file.chooseText'),
       ),
     );
   }
   if (!preview) {
-    return el('section', { class: 'file-section' }, renderEmptyState('file', 'Загрузка файла…', ''));
+    return el('section', { class: 'file-section' }, renderEmptyState('file', t('file.loadingTitle'), ''));
   }
 
   const segments = path.split('/');
   const basename = segments[segments.length - 1];
-  const crumbs = el('nav', { class: 'breadcrumbs', 'aria-label': 'Путь к файлу' });
+  const crumbs = el('nav', { class: 'breadcrumbs', 'aria-label': t('file.breadcrumbAria') });
   segments.forEach((segment, index) => {
     if (index > 0) crumbs.append(el('span', { class: 'crumb-sep' }, '/'));
     crumbs.append(el('span', { class: index === segments.length - 1 ? 'crumb-current' : 'crumb' }, segment));
@@ -243,7 +244,7 @@ export function renderFilePreview({ project, path, preview, fileError }) {
         'a',
         { class: 'btn btn-sm', href: downloadUrl(project.id, path) },
         icon('download'),
-        'Скачать',
+        t('common.download'),
       ),
     ),
   );
@@ -269,18 +270,18 @@ export function renderFilePreview({ project, path, preview, fileError }) {
       body = el(
         'div',
         { class: 'file-panel' },
-        el('div', { class: 'notice' }, 'Бинарный файл — предпросмотр недоступен. Скачайте файл, чтобы открыть его.'),
+        el('div', { class: 'notice' }, t('file.binary')),
       );
       break;
     case 'too_large':
       body = el(
         'div',
         { class: 'file-panel' },
-        el('div', { class: 'notice' }, 'Файл больше 2 МиБ — предпросмотр недоступен. Скачайте файл, чтобы открыть его.'),
+        el('div', { class: 'notice' }, t('file.tooLarge')),
       );
       break;
     default:
-      body = el('div', { class: 'file-panel' }, el('div', { class: 'notice' }, 'Предпросмотр недоступен.'));
+      body = el('div', { class: 'file-panel' }, el('div', { class: 'notice' }, t('file.noPreview')));
   }
 
   return el('section', { class: 'file-section' }, header, body);

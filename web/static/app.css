@@ -197,6 +197,11 @@ select {
   color: var(--text);
 }
 
+.language-select {
+  min-width: 96px;
+  max-width: 120px;
+}
+
 .search-form {
   display: flex;
   align-items: center;

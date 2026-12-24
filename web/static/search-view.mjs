@@ -1,5 +1,6 @@
 import { el, icon } from './dom.mjs';
 import { buildQuery } from './state.mjs';
+import { t } from './i18n.mjs';
 
 function isPlainLeftClick(event) {
   return !event.defaultPrevented
@@ -15,8 +16,8 @@ export function renderSearchView({ query, results = [], truncated = false, onOpe
   root.append(el(
     'div',
     { class: 'page-head' },
-    el('h1', {}, 'Результаты поиска'),
-    el('p', { class: 'muted' }, `Запрос: «${query}»`),
+    el('h1', {}, t('search.title')),
+    el('p', { class: 'muted' }, t('search.query', { query })),
   ));
 
   if (!results.length) {
@@ -24,8 +25,8 @@ export function renderSearchView({ query, results = [], truncated = false, onOpe
       'div',
       { class: 'empty-state' },
       icon('search', 'empty-icon'),
-      el('h2', {}, 'Ничего не найдено'),
-      el('p', {}, 'Попробуйте изменить запрос или нажмите «Обновить».'),
+      el('h2', {}, t('search.emptyTitle')),
+      el('p', {}, t('search.emptyText')),
     ));
     return root;
   }
@@ -34,7 +35,7 @@ export function renderSearchView({ query, results = [], truncated = false, onOpe
     root.append(el(
       'div',
       { class: 'notice-box' },
-      'Показаны первые 200 результатов. Уточните запрос, чтобы увидеть больше.',
+      t('search.truncated'),
     ));
   }
 
@@ -55,7 +56,7 @@ export function renderSearchView({ query, results = [], truncated = false, onOpe
           'span',
           { class: 'search-meta' },
           el('span', { class: 'badge' }, result.project_name || result.project),
-          el('span', { class: 'search-kind' }, result.kind === 'name' ? 'имя файла' : 'содержимое'),
+          el('span', { class: 'search-kind' }, result.kind === 'name' ? t('search.kindName') : t('search.kindContent')),
         ),
       ),
     ];

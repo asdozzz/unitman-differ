@@ -13,16 +13,22 @@ import { el, clear, icon } from './dom.mjs';
 import { renderProjectList, renderSidebar, renderFilePreview } from './files-view.mjs';
 import { renderChangesView } from './changes-view.mjs';
 import { renderSearchView } from './search-view.mjs';
+import { getLang, setLang, t } from './i18n.mjs';
 
 const dom = {
   brandLink: document.getElementById('brand-link'),
+  projectLabel: document.getElementById('project-label'),
+  languageLabel: document.getElementById('language-label'),
+  languageSelect: document.getElementById('language-select'),
   projectPickerWrap: document.getElementById('project-picker-wrap'),
   projectSelect: document.getElementById('project-select'),
   searchForm: document.getElementById('search-form'),
   searchInput: document.getElementById('search-input'),
+  searchButton: document.querySelector('.search-submit'),
   searchIcon: document.querySelector('.search-submit-icon'),
   refreshButton: document.getElementById('refresh-button'),
   refreshIcon: document.querySelector('.refresh-icon'),
+  refreshLabel: document.querySelector('.refresh-label'),
   status: document.getElementById('status'),
   banner: document.getElementById('banner'),
   sidebar: document.getElementById('sidebar'),
@@ -87,6 +93,19 @@ function hideBanner() {
   dom.banner.hidden = true;
 }
 
+function applyStaticTranslations() {
+  document.documentElement.lang = getLang();
+  dom.brandLink.setAttribute('aria-label', t('header.homeAria'));
+  dom.projectLabel.textContent = t('header.projectLabel');
+  dom.languageLabel.textContent = t('header.language');
+  dom.languageSelect.setAttribute('aria-label', t('header.language'));
+  dom.searchInput.placeholder = t('search.placeholder');
+  dom.searchInput.setAttribute('aria-label', t('search.inputAria'));
+  dom.searchButton.setAttribute('aria-label', t('search.submit'));
+  dom.searchButton.title = t('search.submit');
+  dom.refreshLabel.textContent = t('header.refresh');
+}
+
 function syncURL(replace = false) {
   const query = buildQuery(app.state);
   const url = `${window.location.pathname}${query}`;
@@ -149,12 +168,12 @@ async function loadView({ refresh = false } = {}) {
 
   setBusy(true);
   if (refresh) {
-    setStatus('Обновление…');
+    setStatus(t('common.refreshing'));
   } else {
-    setStatus('Загрузка…');
+    setStatus(t('common.loading'));
     if (!renderedOnce) {
       clear(dom.content);
-      dom.content.append(el('div', { class: 'empty-state' }, el('p', {}, 'Загрузка…')));
+      dom.content.append(el('div', { class: 'empty-state' }, el('p', {}, t('common.loading'))));
     }
   }
 
@@ -176,7 +195,7 @@ async function loadView({ refresh = false } = {}) {
       state = { ...state, project: '', path: '', view: 'files' };
       app.state = state;
       syncURL(true);
-      notice = 'Проект больше не существует — показан список проектов.';
+      notice = t('notices.projectGone');
       project = null;
     }
 
@@ -205,7 +224,7 @@ async function loadView({ refresh = false } = {}) {
           if (state.path) {
             const selected = (changes.files || []).find((change) => change.path === state.path);
             if (!selected) {
-              diffError = 'Файл больше не входит в изменения — возможно, он изменён, удалён или переименован.';
+              diffError = t('changes.missingInList');
             } else {
               try {
                 diff = await getDiff(project.id, state.path, signal);
@@ -213,7 +232,7 @@ async function loadView({ refresh = false } = {}) {
               } catch (err) {
                 if (isAbortError(err)) return;
                 if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
-                  diffError = `Не удалось получить diff: ${err.message}`;
+                  diffError = t('changes.diffFetchFailed', { message: err.message });
                 } else {
                   throw err;
                 }
@@ -255,8 +274,8 @@ async function loadView({ refresh = false } = {}) {
             if (isAbortError(err)) return;
             if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
               fileError = err.status === 404
-                ? 'Файл не найден — возможно, его удалили или переименовали.'
-                : 'Не удалось открыть файл: это не обычный файл.';
+                ? t('file.notFound')
+                : t('file.wrongType');
             } else {
               throw err;
             }
@@ -288,13 +307,13 @@ async function loadView({ refresh = false } = {}) {
     } else {
       hideBanner();
     }
-    const time = new Date().toLocaleTimeString('ru-RU', { hour12: false });
-    setStatus(`Обновлено в ${time}`);
+    const time = new Date().toLocaleTimeString(getLang() === 'ru' ? 'ru-RU' : 'en-GB', { hour12: false });
+    setStatus(t('common.updatedAt', { time }));
   } catch (err) {
     if (isAbortError(err) || myGen !== generation) return;
     if (refresh && renderedOnce) {
-      showBanner(`Не удалось обновить данные: ${err.message}`);
-      setStatus('Ошибка обновления', true);
+      showBanner(t('errors.refreshFailed', { message: err.message }));
+      setStatus(t('errors.refreshStatus'), true);
     } else {
       renderedOnce = true;
       dom.sidebar.hidden = true;
@@ -304,11 +323,11 @@ async function loadView({ refresh = false } = {}) {
         'div',
         { class: 'empty-state error-state' },
         icon('empty', 'empty-icon'),
-        el('h2', {}, 'Не удалось загрузить данные'),
+        el('h2', {}, t('errors.loadTitle')),
         el('p', {}, err.message),
       ));
-      showBanner(`Не удалось загрузить данные: ${err.message}`);
-      setStatus('Ошибка загрузки', true);
+      showBanner(t('errors.loadFailed', { message: err.message }));
+      setStatus(t('errors.loadStatus'), true);
     }
   } finally {
     if (myGen === generation) setBusy(false);
@@ -321,7 +340,7 @@ function renderHeaderControls() {
     dom.projectPickerWrap.hidden = true;
   } else {
     dom.projectPickerWrap.hidden = false;
-    dom.projectSelect.append(el('option', { value: '' }, 'Все проекты'));
+    dom.projectSelect.append(el('option', { value: '' }, t('common.allProjects')));
     for (const project of app.projects) {
       const suffix = project.git && project.branch ? ` · ${project.branch}` : '';
       dom.projectSelect.append(el('option', { value: project.id }, `${project.name}${suffix}`));
@@ -341,12 +360,12 @@ function renderProjectHeader(project) {
       { class: 'project-actions' },
       project.git
         ? el('span', { class: 'badge badge-git' }, icon('branch'), project.branch || 'git')
-        : el('span', { class: 'badge' }, 'без git'),
+        : el('span', { class: 'badge' }, t('common.noGit')),
       el(
         'a',
-        { class: 'btn btn-sm', href: zipUrl(project.id), title: 'Скачать проект в zip' },
+        { class: 'btn btn-sm', href: zipUrl(project.id), title: t('common.downloadProjectZip') },
         icon('download'),
-        'Скачать .zip',
+        t('common.downloadZip'),
       ),
     ),
   );
@@ -355,7 +374,7 @@ function renderProjectHeader(project) {
   const changesActive = app.state.view === 'changes';
   const tabs = el(
     'nav',
-    { class: 'tabs', 'aria-label': 'Разделы проекта' },
+    { class: 'tabs', 'aria-label': t('project.tabsAria') },
     el(
       'a',
       {
@@ -368,7 +387,7 @@ function renderProjectHeader(project) {
           openProject(project.id);
         },
       },
-      'Файлы',
+      t('project.tabFiles'),
     ),
     project.git
       ? el(
@@ -383,7 +402,7 @@ function renderProjectHeader(project) {
             openChanges(project.id);
           },
         },
-        'Изменения',
+        t('project.tabChanges'),
         app.changes && app.changes.supported && app.changes.files && app.changes.files.length
           ? el('span', { class: 'tab-count' }, String(app.changes.files.length))
           : null,
@@ -487,7 +506,7 @@ async function toggleDir(dirPath) {
   } catch (err) {
     if (isAbortError(err) || myGen !== generation || app.state.project !== projectId) return;
     app.expandedDirs.delete(dirPath);
-    showBanner(`Не удалось открыть папку: ${err.message}`);
+    showBanner(t('errors.openFolderFailed', { message: err.message }));
     renderSidebarOnly();
   }
 }
@@ -495,6 +514,14 @@ async function toggleDir(dirPath) {
 function init() {
   dom.refreshIcon.append(icon('refresh'));
   dom.searchIcon.append(icon('search'));
+  dom.languageSelect.value = getLang();
+  applyStaticTranslations();
+
+  dom.languageSelect.addEventListener('change', () => {
+    setLang(dom.languageSelect.value);
+    applyStaticTranslations();
+    loadView({ refresh: false });
+  });
 
   dom.refreshButton.addEventListener('click', () => {
     if (!busy) loadView({ refresh: true });
