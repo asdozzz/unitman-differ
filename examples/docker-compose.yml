@@ -1,0 +1,49 @@
+# Пример для разработки абстрактного проекта с контейнером приложения.
+#
+# Скопируйте файл в корень своего проекта (туда, где лежит Dockerfile)
+# и поправьте сервис app под свой стек: образ, команду, порты и путь к коду.
+# Сервис unitman-differ остаётся рядом и смотрит ту же директорию с кодом,
+# но монтирует её только на чтение.
+#
+# Образ unitman-differ публикуется в GHCR workflow из этого репозитория.
+# Если пакет приватный, сначала выполните: docker login ghcr.io
+# Для локального образа замените image на unitman-differ:latest и соберите:
+#   docker build -t unitman-differ:latest .
+#
+# Запуск из корня проекта:
+#   docker compose up
+
+services:
+  # Замените этот сервис на свой контейнер с приложением.
+  app:
+    build: .
+    working_dir: /app
+    # command: ["npm", "run", "dev"]
+    # ports:
+    #   - "3000:3000"
+    volumes:
+      - .:/app
+
+  unitman-differ:
+    image: ghcr.io/asdozzz/unitman-differ:latest
+    ports:
+      - "127.0.0.1:8080:8080"
+
+    # Тот же каталог с кодом, что и у app, но только для чтения.
+    # Если исходники лежат в подпапке, используйте, например:
+    #   - ./src:/workspace:ro
+    volumes:
+      - .:/workspace:ro
+
+    # Если файлы принадлежат вашему пользователю и имеют приватные права,
+    # запустите compose с UID/GID хоста:
+    #   UID=$(id -u) GID=$(id -g) docker compose up
+    # и раскомментируйте строку ниже:
+    # user: "${UID:-1000}:${GID:-1000}"
+
+    # Приложению нужен только временный каталог для diff, корень — read-only.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true

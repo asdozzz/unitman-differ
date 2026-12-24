@@ -1,0 +1,54 @@
+# Пример для разработки абстрактного проекта с контейнером приложения.
+# Здесь unitman-differ не берётся готовым образом из GHCR, а собирается
+# прямо из GitHub-репозитория при `docker compose build` / `up --build`.
+#
+# Скопируйте файл в корень своего проекта (туда, где лежит Dockerfile)
+# и поправьте сервис app под свой стек: образ, команду, порты и путь к коду.
+#
+# Запуск из корня проекта:
+#   docker compose -f docker-compose.git.yml up --build
+#
+# Обновить образ из свежего состояния GitHub-репозитория:
+#   docker compose -f docker-compose.git.yml build --no-cache unitman-differ
+#   docker compose -f docker-compose.git.yml up -d
+
+services:
+  # Замените этот сервис на свой контейнер с приложением.
+  app:
+    build: .
+    working_dir: /app
+    # command: ["npm", "run", "dev"]
+    # ports:
+    #   - "3000:3000"
+    volumes:
+      - .:/app
+
+  unitman-differ:
+    image: unitman-differ:git
+    build:
+      # BuildKit клонирует репозиторий и собирает Dockerfile из его корня.
+      # Можно закрепить ветку, тег или коммит, например:
+      #   https://github.com/asdozzz/unitman-differ.git#main
+      #   https://github.com/asdozzz/unitman-differ.git#v1.0.0
+      context: https://github.com/asdozzz/unitman-differ.git
+    ports:
+      - "127.0.0.1:8080:8080"
+
+    # Тот же каталог с кодом, что и у app, но только для чтения.
+    # Если исходники лежат в подпапке, используйте, например:
+    #   - ./src:/workspace:ro
+    volumes:
+      - .:/workspace:ro
+
+    # Если файлы принадлежат вашему пользователю и имеют приватные права,
+    # запустите compose с UID/GID хоста:
+    #   UID=$(id -u) GID=$(id -g) docker compose -f docker-compose.git.yml up --build
+    # и раскомментируйте строку ниже:
+    # user: "${UID:-1000}:${GID:-1000}"
+
+    # Приложению нужен только временный каталог для diff, корень — read-only.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true

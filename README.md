@@ -26,6 +26,17 @@ docker run --rm \
 
 Откройте <http://127.0.0.1:8080>.
 
+Готовый образ также публикуется в GitHub Container Registry:
+
+```bash
+docker pull ghcr.io/asdozzz/unitman-differ:latest
+
+docker run --rm \
+  -p 127.0.0.1:8080:8080 \
+  -v "$PWD:/workspace:ro" \
+  ghcr.io/asdozzz/unitman-differ:latest
+```
+
 Пример `compose.yaml`:
 
 ```yaml
@@ -37,6 +48,14 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - /path/to/workspace:/workspace:ro
+```
+
+Пример для проекта с собственным контейнером приложения — [`examples/docker-compose.yml`](examples/docker-compose.yml): он использует готовый образ из GHCR. Скопируйте его в корень проекта, поправьте сервис `app` под свой стек и оставьте `unitman-differ` рядом: каталог с кодом монтируется в него как `/workspace:ro`.
+
+Если не хотите зависеть от готового образа, возьмите [`examples/docker-compose.git.yml`](examples/docker-compose.git.yml): там `unitman-differ` собирается прямо из GitHub-репозитория (`build.context: https://github.com/asdozzz/unitman-differ.git`). Первая сборка и обновления:
+
+```bash
+docker compose -f docker-compose.git.yml up --build
 ```
 
 Контейнер работает не от root (UID/GID `65532`). Если файлы в томе доступны только их владельцу, запустите контейнер с вашим UID/GID:
@@ -72,6 +91,17 @@ docker run --rm \
 - В версии нет редактирования, загрузки файлов и авторизации. Публикуйте порт только на `127.0.0.1` или используйте собственную сетевую изоляцию.
 - Фонового автообновления нет: новые файлы и изменения подтягиваются кнопкой «Обновить».
 - Вложенные git-репозитории внутри выбранного проекта отдельными проектами не становятся.
+
+## Публикация образа
+
+Workflow [`.github/workflows/publish-image.yml`](.github/workflows/publish-image.yml) собирает и публикует образ в GHCR (`ghcr.io/asdozzz/unitman-differ`):
+
+- push в `main` → теги `main`, `latest`, `sha-...`;
+- тег вида `v1.2.3` → `v1.2.3`, `1.2.3`, `1.2`, `latest`, `sha-...`;
+- pull request → только сборка `linux/amd64` без публикации;
+- ручной запуск через Actions → `workflow_dispatch`.
+
+Для входа используется встроенный `GITHUB_TOKEN`, отдельный секрет не нужен. После первой публикации откройте пакет `unitman-differ` в разделе Packages репозитория и при необходимости сделайте его публичным: Package settings → Change visibility → Public. Для приватного пакета перед `docker pull` нужен `docker login ghcr.io`.
 
 ## Разработка
 
