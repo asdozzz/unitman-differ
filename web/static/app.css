@@ -214,17 +214,11 @@ select {
   box-shadow: 0 0 0 1px var(--focus);
 }
 
-.search-icon-slot {
-  display: inline-flex;
-  align-items: center;
-  padding-left: 8px;
-}
-
 .search-form input {
   flex: 1 1 auto;
   min-width: 0;
   height: 30px;
-  padding: 0 8px;
+  padding: 0 10px;
   background: transparent;
   border: 0;
   outline: none;
@@ -242,8 +236,20 @@ select {
   border-radius: 0;
 }
 
+.search-submit-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .search-submit .icon {
+  width: 16px;
+  height: 16px;
   color: var(--text);
+}
+
+.search-submit:hover .icon {
+  color: var(--link);
 }
 
 .btn {

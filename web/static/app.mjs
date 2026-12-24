@@ -20,7 +20,7 @@ const dom = {
   projectSelect: document.getElementById('project-select'),
   searchForm: document.getElementById('search-form'),
   searchInput: document.getElementById('search-input'),
-  searchIcon: document.querySelector('.search-icon-slot'),
+  searchIcon: document.querySelector('.search-submit-icon'),
   refreshButton: document.getElementById('refresh-button'),
   refreshIcon: document.querySelector('.refresh-icon'),
   status: document.getElementById('status'),

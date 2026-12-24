@@ -103,6 +103,16 @@ Workflow [`.github/workflows/publish-image.yml`](.github/workflows/publish-image
 
 Для входа используется встроенный `GITHUB_TOKEN`, отдельный секрет не нужен. После первой публикации откройте пакет `unitman-differ` в разделе Packages репозитория и при необходимости сделайте его публичным: Package settings → Change visibility → Public. Для приватного пакета перед `docker pull` нужен `docker login ghcr.io`.
 
+Локальная публикация через `Makefile`:
+
+```bash
+GHCR_USER=<github-username> GHCR_TOKEN=<PAT с правом write:packages> make login
+make push                # ghcr.io/asdozzz/unitman-differ:latest
+TAG=v1.2.3 make push     # ghcr.io/asdozzz/unitman-differ:v1.2.3
+```
+
+`make push` собирает multi-arch образ (`linux/amd64,linux/arm64`) через `docker buildx` и пушит его в GHCR. Переменные `IMAGE`, `TAG` и `PLATFORMS` можно переопределить; `make help` покажет доступные команды. Если `docker login ghcr.io` уже выполнен, `make login` не нужен.
+
 ## Разработка
 
 ```bash

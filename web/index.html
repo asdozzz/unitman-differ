@@ -19,7 +19,6 @@
           <select id="project-select" class="select"></select>
         </label>
         <form id="search-form" class="search-form" role="search">
-          <span class="search-icon-slot" aria-hidden="true"></span>
           <input
             id="search-input"
             name="q"
@@ -28,8 +27,8 @@
             autocomplete="off"
             aria-label="Поиск по файлам"
           >
-          <button class="btn btn-sm search-submit" type="submit">
-            <span class="sr-only">Найти</span>
+          <button class="btn btn-sm search-submit" type="submit" aria-label="Найти" title="Найти">
+            <span class="search-submit-icon" aria-hidden="true"></span>
           </button>
         </form>
         <button id="refresh-button" class="btn refresh-button" type="button">
