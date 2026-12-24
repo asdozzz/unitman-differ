@@ -44,6 +44,7 @@ func New(ws *workspace.Workspace) http.Handler {
 	mux.HandleFunc("GET /api/zip", s.handleZip)
 	mux.HandleFunc("GET /api/search", s.handleSearch)
 	mux.HandleFunc("GET /api/changes", s.handleChanges)
+	mux.HandleFunc("GET /api/diff", s.handleDiff)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -305,6 +306,49 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	projectID, relPath := query.Get("project"), query.Get("path")
+	if projectID == "" || relPath == "" {
+		writeError(w, http.StatusBadRequest, "missing project or path")
+		return
+	}
+	project, err := s.ws.Project(projectID)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	if !project.HasGit {
+		writeError(w, http.StatusBadRequest, "not a git repository")
+		return
+	}
+	changes, err := s.git.Status(r.Context(), project.Dir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var change *gitview.FileChange
+	for i := range changes {
+		if changes[i].Path == relPath {
+			change = &changes[i]
+			break
+		}
+	}
+	if change == nil {
+		writeError(w, http.StatusNotFound, "file has no changes")
+		return
+	}
+	diff, err := s.git.Diff(r.Context(), project.Dir, *change)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if diff.Hunks == nil {
+		diff.Hunks = []gitview.Hunk{}
+	}
+	writeJSON(w, http.StatusOK, diff)
 }
 
 func writeWorkspaceError(w http.ResponseWriter, err error) {

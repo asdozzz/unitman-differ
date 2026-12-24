@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asdozzz/unitman-differ/internal/gitview"
 	"github.com/asdozzz/unitman-differ/internal/search"
 	"github.com/asdozzz/unitman-differ/internal/workspace"
 )
@@ -546,5 +547,103 @@ func TestChangesAPIBrokenGit(t *testing.T) {
 	}
 	if errResp.Error == "" {
 		t.Fatalf("error response = %s, want non-empty error", rec.Body.String())
+	}
+}
+
+func newGitServerTestProject(t *testing.T) (http.Handler, string) {
+	t.Helper()
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "backend")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serverGitCmd(t, projectDir, "init", "-b", "main")
+	serverGitCmd(t, projectDir, "config", "user.name", "test")
+	serverGitCmd(t, projectDir, "config", "user.email", "test@example.com")
+	writeServerTestFile(t, filepath.Join(projectDir, "a.txt"), "line1\n")
+	writeServerTestFile(t, filepath.Join(projectDir, "README.md"), "init\n")
+	serverGitCmd(t, projectDir, "add", "-A")
+	serverGitCmd(t, projectDir, "commit", "-m", "init")
+	if err := os.MkdirAll(filepath.Join(root, "frontend"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspace.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(ws), root
+}
+
+func TestDiffAPI(t *testing.T) {
+	h, root := newGitServerTestProject(t)
+	projectDir := filepath.Join(root, "backend")
+	writeServerTestFile(t, filepath.Join(projectDir, "a.txt"), "line2\n")
+	writeServerTestFile(t, filepath.Join(projectDir, "new.txt"), "hello\nworld\n")
+
+	decodeDiff := func(t *testing.T, path string) gitview.Diff {
+		t.Helper()
+		rec := doRequest(t, h, http.MethodGet, queryTarget("/api/diff", url.Values{"project": {"backend"}, "path": {path}}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("diff %s status = %d, body = %s", path, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("Cache-Control = %q, want no-store", got)
+		}
+		var diff gitview.Diff
+		if err := json.Unmarshal(rec.Body.Bytes(), &diff); err != nil {
+			t.Fatal(err)
+		}
+		return diff
+	}
+
+	modified := decodeDiff(t, "a.txt")
+	if modified.Status != "modified" || len(modified.Hunks) == 0 {
+		t.Fatalf("modified diff = %+v", modified)
+	}
+	var texts []string
+	for _, line := range modified.Hunks[0].Lines {
+		texts = append(texts, line.Kind+":"+line.Text)
+	}
+	joined := strings.Join(texts, "|")
+	if !strings.Contains(joined, "del:line1") || !strings.Contains(joined, "add:line2") {
+		t.Fatalf("modified diff lines = %s, want del:line1 and add:line2", joined)
+	}
+
+	untracked := decodeDiff(t, "new.txt")
+	if untracked.Status != "untracked" || len(untracked.Hunks) != 1 || len(untracked.Hunks[0].Lines) != 2 {
+		t.Fatalf("untracked diff = %+v", untracked)
+	}
+	if untracked.Hunks[0].Lines[0].Kind != "add" || untracked.Hunks[0].Lines[1].Text != "world" {
+		t.Fatalf("untracked hunk lines = %+v", untracked.Hunks[0].Lines)
+	}
+}
+
+func TestDiffAPINotChanged(t *testing.T) {
+	h, _ := newGitServerTestProject(t)
+	if rec := doRequest(t, h, http.MethodGet, queryTarget("/api/diff", url.Values{"project": {"backend"}, "path": {"README.md"}})); rec.Code != http.StatusNotFound {
+		t.Errorf("clean file diff status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doRequest(t, h, http.MethodGet, queryTarget("/api/diff", url.Values{"project": {"backend"}, "path": {"missing.txt"}})); rec.Code != http.StatusNotFound {
+		t.Errorf("missing file diff status = %d, want 404", rec.Code)
+	}
+	if rec := doRequest(t, h, http.MethodGet, queryTarget("/api/diff", url.Values{"project": {"frontend"}, "path": {"a.txt"}})); rec.Code != http.StatusBadRequest {
+		t.Errorf("non-git diff status = %d, want 400", rec.Code)
+	}
+	if rec := doRequest(t, h, http.MethodGet, queryTarget("/api/diff", url.Values{"project": {"missing"}, "path": {"a.txt"}})); rec.Code != http.StatusNotFound {
+		t.Errorf("missing project diff status = %d, want 404", rec.Code)
+	}
+}
+
+func TestDiffAPIMissingParams(t *testing.T) {
+	h, _ := newGitServerTestProject(t)
+	for _, target := range []string{
+		"/api/diff",
+		"/api/diff?project=backend",
+		"/api/diff?path=a.txt",
+	} {
+		rec := doRequest(t, h, http.MethodGet, target)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s status = %d, want 400", target, rec.Code)
+		}
 	}
 }
