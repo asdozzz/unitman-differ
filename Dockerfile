@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1
+
+FROM golang:1.23-alpine AS build
+WORKDIR /src
+COPY go.mod ./
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/unitman-differ .
+
+FROM alpine:3.20
+RUN apk add --no-cache git
+COPY --from=build /out/unitman-differ /usr/local/bin/unitman-differ
+ENV UNITMAN_DIR=/workspace \
+    UNITMAN_HOST=0.0.0.0 \
+    UNITMAN_PORT=8080 \
+    HOME=/tmp
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["unitman-differ"]
