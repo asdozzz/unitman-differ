@@ -41,3 +41,17 @@ test('state survives query round-trip', () => {
   const state = { project: 'backend', path: 'internal/server/server.go', view: 'changes', q: 'search me' };
   assert.deepEqual(parseState(buildQuery(state)), state);
 });
+
+test('buildQuery keeps changes view and search query, empty query is omitted', () => {
+  const state = { project: 'backend', path: '', view: 'changes', q: 'поиск по проекту' };
+  const query = buildQuery(state);
+  const params = new URLSearchParams(query);
+  assert.equal(params.get('project'), 'backend');
+  assert.equal(params.get('view'), 'changes');
+  assert.equal(params.get('q'), 'поиск по проекту');
+  assert.deepEqual(parseState(query), state);
+
+  const emptyQuery = buildQuery({ ...state, q: '' });
+  assert.equal(new URLSearchParams(emptyQuery).has('q'), false);
+  assert.equal(emptyQuery, '?project=backend&view=changes');
+});

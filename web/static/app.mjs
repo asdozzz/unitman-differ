@@ -1,7 +1,18 @@
-import { ApiError, getProjects, getFiles, getFile, zipUrl } from './api.mjs';
+import {
+  ApiError,
+  getProjects,
+  getFiles,
+  getFile,
+  getChanges,
+  getDiff,
+  searchFiles,
+  zipUrl,
+} from './api.mjs';
 import { parseState, buildQuery } from './state.mjs';
 import { el, clear, icon } from './dom.mjs';
 import { renderProjectList, renderSidebar, renderFilePreview } from './files-view.mjs';
+import { renderChangesView } from './changes-view.mjs';
+import { renderSearchView } from './search-view.mjs';
 
 const dom = {
   brandLink: document.getElementById('brand-link'),
@@ -25,6 +36,10 @@ const app = {
   treeCache: new Map(),
   preview: null,
   fileError: '',
+  changes: null,
+  diff: null,
+  diffError: '',
+  search: null,
   loadedProjectId: '',
 };
 
@@ -90,8 +105,20 @@ function openProject(projectId) {
   navigate({ project: projectId, path: '', view: 'files', q: '' });
 }
 
+function openChanges(projectId) {
+  navigate({ project: projectId, path: '', view: 'changes', q: '' });
+}
+
 function openFile(filePath) {
   navigate({ ...app.state, path: filePath, view: 'files', q: '' });
+}
+
+function selectChangeFile(filePath) {
+  navigate({ ...app.state, view: 'changes', path: filePath, q: '' });
+}
+
+function openSearchResult(result) {
+  navigate({ project: result.project, path: result.path, view: 'files', q: '' });
 }
 
 function navigate(nextState) {
@@ -158,62 +185,100 @@ async function loadView({ refresh = false } = {}) {
       app.treeCache = new Map();
     }
 
-    let treeCache = new Map();
+    let treeCache = app.treeCache;
+    let expandedDirs = new Set(app.expandedDirs);
     let preview = null;
     let fileError = '';
+    let changes = null;
+    let diff = null;
+    let diffError = '';
+    let search = null;
 
-    if (project) {
-      const expanded = new Set(app.expandedDirs);
-      if (state.path) expandAncestors(state.path, expanded);
-      const newTree = new Map();
-
-      const rootResp = await getFiles(project.id, '', signal);
+    if (state.q) {
+      search = await searchFiles(state.q, signal);
       if (myGen !== generation) return;
-      newTree.set('', rootResp.entries || []);
-
-      for (const dir of [...expanded]) {
-        try {
-          const resp = await getFiles(project.id, dir, signal);
+    } else if (project) {
+      if (state.view === 'changes') {
+        if (project.git) {
+          changes = await getChanges(project.id, signal);
           if (myGen !== generation) return;
-          newTree.set(dir, resp.entries || []);
-        } catch (err) {
-          if (isAbortError(err)) return;
-          if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
-            expanded.delete(dir);
-            continue;
+          if (state.path) {
+            const selected = (changes.files || []).find((change) => change.path === state.path);
+            if (!selected) {
+              diffError = 'Файл больше не входит в изменения — возможно, он изменён, удалён или переименован.';
+            } else {
+              try {
+                diff = await getDiff(project.id, state.path, signal);
+                if (myGen !== generation) return;
+              } catch (err) {
+                if (isAbortError(err)) return;
+                if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
+                  diffError = `Не удалось получить diff: ${err.message}`;
+                } else {
+                  throw err;
+                }
+              }
+            }
           }
-          throw err;
+        } else {
+          changes = { supported: false, files: [] };
         }
-      }
+      } else {
+        expandedDirs = new Set(app.expandedDirs);
+        if (state.path) expandAncestors(state.path, expandedDirs);
+        const newTree = new Map();
 
-      if (state.path) {
-        try {
-          preview = await getFile(project.id, state.path, signal);
-          if (myGen !== generation) return;
-        } catch (err) {
-          if (isAbortError(err)) return;
-          if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
-            fileError = err.status === 404
-              ? 'Файл не найден — возможно, его удалили или переименовали.'
-              : 'Не удалось открыть файл: это не обычный файл.';
-          } else {
+        const rootResp = await getFiles(project.id, '', signal);
+        if (myGen !== generation) return;
+        newTree.set('', rootResp.entries || []);
+
+        for (const dir of [...expandedDirs]) {
+          try {
+            const resp = await getFiles(project.id, dir, signal);
+            if (myGen !== generation) return;
+            newTree.set(dir, resp.entries || []);
+          } catch (err) {
+            if (isAbortError(err)) return;
+            if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
+              expandedDirs.delete(dir);
+              continue;
+            }
             throw err;
           }
         }
-      }
 
-      app.expandedDirs = expanded;
-      treeCache = newTree;
+        if (state.path) {
+          try {
+            preview = await getFile(project.id, state.path, signal);
+            if (myGen !== generation) return;
+          } catch (err) {
+            if (isAbortError(err)) return;
+            if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
+              fileError = err.status === 404
+                ? 'Файл не найден — возможно, его удалили или переименовали.'
+                : 'Не удалось открыть файл: это не обычный файл.';
+            } else {
+              throw err;
+            }
+          }
+        }
+        treeCache = newTree;
+      }
     } else {
-      app.expandedDirs = new Set();
-      app.treeCache = new Map();
+      treeCache = new Map();
+      expandedDirs = new Set();
     }
 
     app.projects = projects;
     app.state = state;
     app.treeCache = treeCache;
+    app.expandedDirs = expandedDirs;
     app.preview = preview;
     app.fileError = fileError;
+    app.changes = changes;
+    app.diff = diff;
+    app.diffError = diffError;
+    app.search = search;
     app.loadedProjectId = project ? project.id : '';
     renderedOnce = true;
 
@@ -285,14 +350,18 @@ function renderProjectHeader(project) {
       ),
     ),
   );
+
+  const filesActive = app.state.view === 'files';
+  const changesActive = app.state.view === 'changes';
   const tabs = el(
     'nav',
     { class: 'tabs', 'aria-label': 'Разделы проекта' },
     el(
       'a',
       {
-        class: 'tab is-active',
+        class: `tab tab-files${filesActive ? ' is-active' : ''}`,
         href: projectHref(project, { ...app.state, project: project.id, path: '', view: 'files', q: '' }),
+        'aria-current': filesActive ? 'page' : null,
         onClick: (event) => {
           if (!isPlainLeftClick(event)) return;
           event.preventDefault();
@@ -301,6 +370,25 @@ function renderProjectHeader(project) {
       },
       'Файлы',
     ),
+    project.git
+      ? el(
+        'a',
+        {
+          class: `tab tab-changes${changesActive ? ' is-active' : ''}`,
+          href: projectHref(project, { ...app.state, project: project.id, path: '', view: 'changes', q: '' }),
+          'aria-current': changesActive ? 'page' : null,
+          onClick: (event) => {
+            if (!isPlainLeftClick(event)) return;
+            event.preventDefault();
+            openChanges(project.id);
+          },
+        },
+        'Изменения',
+        app.changes && app.changes.supported && app.changes.files && app.changes.files.length
+          ? el('span', { class: 'tab-count' }, String(app.changes.files.length))
+          : null,
+      )
+      : null,
   );
   return el('div', { class: 'project-header' }, titleRow, tabs);
 }
@@ -320,6 +408,21 @@ function renderSidebarOnly() {
 
 function render() {
   renderHeaderControls();
+
+  if (app.state.q) {
+    dom.sidebar.hidden = true;
+    clear(dom.sidebar);
+    clear(dom.content);
+    const search = app.search || { results: [], truncated: false };
+    dom.content.append(renderSearchView({
+      query: app.state.q,
+      results: search.results || [],
+      truncated: Boolean(search.truncated),
+      onOpenResult: openSearchResult,
+    }));
+    return;
+  }
+
   const project = app.projects.find((p) => p.id === app.state.project) || null;
   if (!project) {
     dom.sidebar.hidden = true;
@@ -329,9 +432,24 @@ function render() {
     return;
   }
 
+  clear(dom.content);
+  if (app.state.view === 'changes') {
+    dom.sidebar.hidden = true;
+    clear(dom.sidebar);
+    dom.content.append(renderProjectHeader(project));
+    dom.content.append(renderChangesView({
+      project,
+      changes: app.changes,
+      selectedPath: app.state.path,
+      diff: app.diff,
+      diffError: app.diffError,
+      onSelectFile: selectChangeFile,
+    }));
+    return;
+  }
+
   dom.sidebar.hidden = false;
   renderSidebarOnly();
-  clear(dom.content);
   dom.content.append(renderProjectHeader(project));
   dom.content.append(renderFilePreview({
     project,
@@ -390,6 +508,14 @@ function init() {
 
   dom.searchForm.addEventListener('submit', (event) => {
     event.preventDefault();
+    const query = dom.searchInput.value.trim();
+    if (!query) {
+      if (app.state.q) {
+        navigate({ ...app.state, q: '' });
+      }
+      return;
+    }
+    navigate({ ...app.state, q: query });
   });
 
   dom.brandLink.addEventListener('click', (event) => {

@@ -53,6 +53,18 @@ export function getFile(project, path, signal) {
   return request('/api/file', { project, path }, signal);
 }
 
+export function getChanges(project, signal) {
+  return request('/api/changes', { project }, signal);
+}
+
+export function getDiff(project, path, signal) {
+  return request('/api/diff', { project, path }, signal);
+}
+
+export function searchFiles(q, signal) {
+  return request('/api/search', { q }, signal);
+}
+
 export function rawUrl(project, path) {
   return apiUrl('/api/raw', { project, path });
 }
