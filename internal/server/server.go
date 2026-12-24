@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/asdozzz/unitman-differ/internal/filetype"
+	"github.com/asdozzz/unitman-differ/internal/search"
 	"github.com/asdozzz/unitman-differ/internal/workspace"
 	"github.com/asdozzz/unitman-differ/internal/zipstream"
 )
@@ -37,6 +39,7 @@ func New(ws *workspace.Workspace) http.Handler {
 	mux.HandleFunc("GET /api/raw", s.handleRaw)
 	mux.HandleFunc("GET /api/download", s.handleDownload)
 	mux.HandleFunc("GET /api/zip", s.handleZip)
+	mux.HandleFunc("GET /api/search", s.handleSearch)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -215,6 +218,41 @@ func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
 	if err := zipstream.Write(r.Context(), w, abs, baseName); err != nil {
 		log.Printf("zip %s/%s: %v", projectID, relPath, err)
 	}
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	q := strings.TrimSpace(query.Get("q"))
+	if q == "" {
+		writeError(w, http.StatusBadRequest, "missing query")
+		return
+	}
+	roots := make([]search.Root, 0)
+	if projectID := query.Get("project"); projectID != "" {
+		project, err := s.ws.Project(projectID)
+		if err != nil {
+			writeWorkspaceError(w, err)
+			return
+		}
+		roots = append(roots, search.Root{ProjectID: project.ID, ProjectName: project.Name, Dir: project.Dir})
+	} else {
+		projects, err := s.ws.Projects()
+		if err != nil {
+			writeWorkspaceError(w, err)
+			return
+		}
+		for _, project := range projects {
+			roots = append(roots, search.Root{ProjectID: project.ID, ProjectName: project.Name, Dir: project.Dir})
+		}
+	}
+	results, truncated := search.Search(r.Context(), roots, q, 200)
+	if results == nil {
+		results = []search.Result{}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Results   []search.Result `json:"results"`
+		Truncated bool            `json:"truncated"`
+	}{Results: results, Truncated: truncated})
 }
 
 func writeWorkspaceError(w http.ResponseWriter, err error) {

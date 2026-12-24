@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asdozzz/unitman-differ/internal/search"
 	"github.com/asdozzz/unitman-differ/internal/workspace"
 )
 
@@ -348,5 +349,62 @@ func TestZipEndpoint(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), ".git/config") {
 		t.Fatal("project zip must not contain .git")
+	}
+}
+
+func TestSearchAPI(t *testing.T) {
+	h, root := newServerTestHandler(t)
+	writeServerTestFile(t, filepath.Join(root, "frontend", "hello-front.txt"), "hello from frontend")
+	decode := func(t *testing.T, rec *httptest.ResponseRecorder) ([]search.Result, bool) {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("Cache-Control = %q, want no-store", got)
+		}
+		var resp struct {
+			Results   []search.Result `json:"results"`
+			Truncated bool            `json:"truncated"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Results, resp.Truncated
+	}
+
+	allResults, truncated := decode(t, doRequest(t, h, http.MethodGet, queryTarget("/api/search", url.Values{"q": {"hello"}})))
+	if truncated || len(allResults) != 2 {
+		t.Fatalf("global search = %d results, truncated=%v, want 2/0", len(allResults), truncated)
+	}
+	projects := map[string]bool{}
+	for _, r := range allResults {
+		projects[r.ProjectID] = true
+	}
+	if !projects["backend"] || !projects["frontend"] {
+		t.Fatalf("global search results = %+v, want backend and frontend", allResults)
+	}
+
+	projectResults, _ := decode(t, doRequest(t, h, http.MethodGet, queryTarget("/api/search", url.Values{"q": {"hello"}, "project": {"backend"}})))
+	if len(projectResults) != 1 || projectResults[0].ProjectID != "backend" || projectResults[0].Path != "hello.txt" {
+		t.Fatalf("project search results = %+v, want backend/hello.txt", projectResults)
+	}
+}
+
+func TestSearchAPIMissingQuery(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	for _, target := range []string{"/api/search", "/api/search?q=", "/api/search?q=%20%20"} {
+		rec := doRequest(t, h, http.MethodGet, target)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s status = %d, want 400 (body=%s)", target, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSearchAPIUnknownProject(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/search", url.Values{"q": {"hello"}, "project": {"missing"}}))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
 	}
 }
