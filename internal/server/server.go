@@ -4,11 +4,17 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 
+	"github.com/asdozzz/unitman-differ/internal/filetype"
 	"github.com/asdozzz/unitman-differ/internal/workspace"
+	"github.com/asdozzz/unitman-differ/internal/zipstream"
 )
 
 type Server struct {
@@ -28,6 +34,9 @@ func New(ws *workspace.Workspace) http.Handler {
 	mux.HandleFunc("GET /api/projects", s.handleProjects)
 	mux.HandleFunc("GET /api/files", s.handleFiles)
 	mux.HandleFunc("GET /api/file", s.handleFile)
+	mux.HandleFunc("GET /api/raw", s.handleRaw)
+	mux.HandleFunc("GET /api/download", s.handleDownload)
+	mux.HandleFunc("GET /api/zip", s.handleZip)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -85,6 +94,127 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	project, relPath := query.Get("project"), query.Get("path")
+	if project == "" || relPath == "" {
+		writeError(w, http.StatusBadRequest, "missing project or path")
+		return
+	}
+	abs, err := s.ws.Resolve(project, relPath)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	if !info.Mode().IsRegular() {
+		writeError(w, http.StatusBadRequest, "not a regular file")
+		return
+	}
+	header := make([]byte, 512)
+	n, err := io.ReadFull(f, header)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		writeWorkspaceError(w, err)
+		return
+	}
+	mimeType := filetype.ImageMIME(header[:n])
+	if mimeType == "" {
+		writeError(w, http.StatusUnsupportedMediaType, "not an inline image")
+		return
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	http.ServeContent(w, r, filepath.Base(abs), info.ModTime(), f)
+}
+
+func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	project, relPath := query.Get("project"), query.Get("path")
+	if project == "" || relPath == "" {
+		writeError(w, http.StatusBadRequest, "missing project or path")
+		return
+	}
+	abs, err := s.ws.Resolve(project, relPath)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	if !info.Mode().IsRegular() {
+		writeError(w, http.StatusBadRequest, "not a regular file")
+		return
+	}
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(abs)})
+	if disposition == "" {
+		disposition = "attachment"
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", disposition)
+	http.ServeContent(w, r, filepath.Base(abs), info.ModTime(), f)
+}
+
+func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	projectID := query.Get("project")
+	if projectID == "" {
+		writeError(w, http.StatusBadRequest, "missing project")
+		return
+	}
+	project, err := s.ws.Project(projectID)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	relPath := query.Get("path")
+	var abs, baseName string
+	if relPath == "" {
+		abs, baseName = project.Dir, project.Name
+	} else {
+		abs, err = s.ws.Resolve(projectID, relPath)
+		if err != nil {
+			writeWorkspaceError(w, err)
+			return
+		}
+		baseName = filepath.Base(abs)
+	}
+	if baseName == "" || baseName == "." || baseName == string(filepath.Separator) {
+		baseName = project.Name
+	}
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": baseName + ".zip"})
+	if disposition == "" {
+		disposition = "attachment"
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", disposition)
+	w.WriteHeader(http.StatusOK)
+	if err := zipstream.Write(r.Context(), w, abs, baseName); err != nil {
+		log.Printf("zip %s/%s: %v", projectID, relPath, err)
+	}
 }
 
 func writeWorkspaceError(w http.ResponseWriter, err error) {

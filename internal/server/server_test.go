@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -239,5 +240,113 @@ func TestAPIMethodNotAllowed(t *testing.T) {
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s status = %d, want 405", target, rec.Code)
 		}
+	}
+}
+
+func TestRawServesRaster(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/raw", url.Values{"project": {"backend"}, "path": {"pic.png"}}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "image/png" {
+		t.Fatalf("Content-Type = %q, want image/png", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	want := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	if !bytes.Equal(rec.Body.Bytes(), want) {
+		t.Fatalf("body = %v, want %v", rec.Body.Bytes(), want)
+	}
+}
+
+func TestRawRejectsNonRaster(t *testing.T) {
+	h, root := newServerTestHandler(t)
+	writeServerTestFile(t, filepath.Join(root, "backend", "page.html"), "<script>alert(1)</script>")
+	writeServerTestFile(t, filepath.Join(root, "backend", "icon.svg"), `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`)
+	for _, relPath := range []string{"hello.txt", "page.html", "icon.svg"} {
+		rec := doRequest(t, h, http.MethodGet, queryTarget("/api/raw", url.Values{"project": {"backend"}, "path": {relPath}}))
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("raw %s status = %d, want 415 (body=%s)", relPath, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, "alert") || strings.Contains(body, "<svg") || strings.Contains(body, "hello") {
+			t.Errorf("raw %s leaked file content: %q", relPath, body)
+		}
+	}
+}
+
+func TestDownloadAttachment(t *testing.T) {
+	h, root := newServerTestHandler(t)
+	writeServerTestFile(t, filepath.Join(root, "backend", "привет.txt"), "content-привет")
+	for _, relPath := range []string{"hello.txt", "привет.txt"} {
+		rec := doRequest(t, h, http.MethodGet, queryTarget("/api/download", url.Values{"project": {"backend"}, "path": {relPath}}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("download %s status = %d, body = %s", relPath, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); got != "application/octet-stream" {
+			t.Errorf("download %s Content-Type = %q, want application/octet-stream", relPath, got)
+		}
+		cd := rec.Header().Get("Content-Disposition")
+		if !strings.HasPrefix(cd, "attachment") {
+			t.Errorf("download %s Content-Disposition = %q, want attachment", relPath, cd)
+		}
+		if relPath == "привет.txt" && !strings.Contains(strings.ToLower(cd), "utf-8''") {
+			t.Errorf("download %s Content-Disposition = %q, want RFC 2231 filename", relPath, cd)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("download %s Cache-Control = %q, want no-store", relPath, got)
+		}
+		want := "hello\n"
+		if relPath == "привет.txt" {
+			want = "content-привет"
+		}
+		if rec.Body.String() != want {
+			t.Errorf("download %s body = %q, want %q", relPath, rec.Body.String(), want)
+		}
+	}
+}
+
+func TestZipEndpoint(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/zip", url.Values{"project": {"backend"}, "path": {"alpha"}}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/zip" {
+		t.Fatalf("Content-Type = %q, want application/zip", got)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "alpha.zip") {
+		t.Fatalf("Content-Disposition = %q, want alpha.zip", cd)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	if len(names) != 1 || names[0] != "alpha/a.txt" {
+		t.Fatalf("zip entries = %v, want [alpha/a.txt]", names)
+	}
+
+	rec = doRequest(t, h, http.MethodGet, queryTarget("/api/zip", url.Values{"project": {"backend"}, "path": {"../secret.txt"}}))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("traversal zip status = %d, want 400", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "top-secret") {
+		t.Fatalf("traversal zip leaked secret: %q", rec.Body.String())
+	}
+	rec = doRequest(t, h, http.MethodGet, queryTarget("/api/zip", url.Values{"project": {"backend"}}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("project zip status = %d, want 200", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), ".git/config") {
+		t.Fatal("project zip must not contain .git")
 	}
 }
