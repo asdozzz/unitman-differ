@@ -813,3 +813,20 @@ func TestStaticUI(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthzEndpoint(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	rec := doRequest(t, h, http.MethodGet, "/healthz")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "ok\n" {
+		t.Fatalf("body = %q, want %q", rec.Body.String(), "ok\n")
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want text/plain; charset=utf-8", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+}
