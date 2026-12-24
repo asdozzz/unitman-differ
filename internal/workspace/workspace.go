@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/asdozzz/unitman-differ/internal/safefs"
 )
 
 var (
 	// ErrInvalidPath means a requested project or path would escape the
 	// workspace or points at forbidden metadata such as .git.
-	ErrInvalidPath = errors.New("invalid path")
+	ErrInvalidPath = safefs.ErrInvalidPath
 	// ErrWrongType means a file was requested where a directory was expected
 	// (or the other way around).
 	ErrWrongType = errors.New("wrong file type")
@@ -40,8 +42,8 @@ type Entry struct {
 
 // Workspace is a read-only view over a root directory.
 type Workspace struct {
-	Root     string
-	rootReal string
+	Root string
+	root *safefs.Root
 }
 
 // Open validates dir and creates a workspace rooted there.
@@ -57,11 +59,19 @@ func Open(dir string) (*Workspace, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("workspace %q is not a directory", dir)
 	}
-	real, err := filepath.EvalSymlinks(abs)
+	root, err := safefs.Open(abs)
 	if err != nil {
-		return nil, fmt.Errorf("resolve workspace symlinks %q: %w", dir, err)
+		return nil, fmt.Errorf("open workspace %q: %w", dir, err)
 	}
-	return &Workspace{Root: abs, rootReal: real}, nil
+	return &Workspace{Root: abs, root: root}, nil
+}
+
+// Close releases the workspace root descriptor.
+func (w *Workspace) Close() error {
+	if w == nil || w.root == nil {
+		return nil
+	}
+	return w.root.Close()
 }
 
 func hasGit(dir string) bool {
@@ -149,64 +159,75 @@ func (w *Workspace) Project(id string) (Project, error) {
 	return Project{ID: id, Name: id, Dir: dir, HasGit: hasGit(dir)}, nil
 }
 
-func cleanRelPath(relPath string) (string, error) {
-	if strings.ContainsRune(relPath, 0) || strings.HasPrefix(relPath, "/") {
-		return "", ErrInvalidPath
+func projectPrefix(project Project) string {
+	if project.ID == "." {
+		return ""
 	}
-	clean := path.Clean(relPath)
-	if clean == "." {
-		clean = ""
-	}
-	if clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", ErrInvalidPath
-	}
-	for _, segment := range strings.Split(clean, "/") {
-		if segment == ".git" {
-			return "", ErrInvalidPath
-		}
-	}
-	return clean, nil
+	return project.ID
 }
 
-// Resolve returns the absolute, symlink-resolved path of relPath inside the
-// project. Paths outside the workspace, paths containing .git segments, and
-// paths whose final component is a symlink are rejected.
+func joinRel(base, rel string) string {
+	switch {
+	case base == "":
+		return rel
+	case rel == "":
+		return base
+	default:
+		return base + "/" + rel
+	}
+}
+
+func cleanRelPath(relPath string) (string, error) {
+	return safefs.CleanRel(relPath)
+}
+
+// ProjectFS opens the project directory itself as a safe filesystem root.
+func (w *Workspace) ProjectFS(projectID string) (*safefs.Root, error) {
+	project, err := w.Project(projectID)
+	if err != nil {
+		return nil, err
+	}
+	return w.root.Sub(projectPrefix(project))
+}
+
+// OpenPath safely opens a file or directory relative to a project root.
+// The returned string is the cleaned path relative to the project.
+func (w *Workspace) OpenPath(projectID, relPath string) (*os.File, fs.FileInfo, string, error) {
+	project, err := w.Project(projectID)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	clean, err := cleanRelPath(relPath)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	full := joinRel(projectPrefix(project), clean)
+	f, info, err := w.root.Open(full)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return f, info, clean, nil
+}
+
+// Resolve returns the lexical absolute path of relPath inside the project
+// after safely validating every component. Handlers should use OpenPath or
+// ProjectFS for actual reads so that validation and opening are not separated.
 func (w *Workspace) Resolve(projectID, relPath string) (string, error) {
 	project, err := w.Project(projectID)
 	if err != nil {
 		return "", err
 	}
-	return w.resolveProjectPath(project, relPath)
-}
-
-func (w *Workspace) resolveProjectPath(project Project, relPath string) (string, error) {
 	clean, err := cleanRelPath(relPath)
 	if err != nil {
 		return "", err
 	}
-	joined := filepath.Join(project.Dir, filepath.FromSlash(clean))
-	resolved, err := filepath.EvalSymlinks(joined)
+	full := joinRel(projectPrefix(project), clean)
+	f, _, err := w.root.Open(full)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("file %q: %w", relPath, fs.ErrNotExist)
-		}
-		return "", fmt.Errorf("resolve %q: %w", relPath, err)
-	}
-	relToRoot, err := filepath.Rel(w.rootReal, resolved)
-	if err != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) || filepath.IsAbs(relToRoot) {
-		return "", ErrInvalidPath
-	}
-	info, err := os.Lstat(joined)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("file %q: %w", relPath, fs.ErrNotExist)
-		}
 		return "", err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return "", ErrInvalidPath
-	}
-	return resolved, nil
+	f.Close()
+	return filepath.Join(project.Dir, filepath.FromSlash(clean)), nil
 }
 
 // ListDir lists one directory inside a project. The returned string is the
@@ -220,41 +241,25 @@ func (w *Workspace) ListDir(projectID, relPath string) (string, []Entry, error) 
 	if err != nil {
 		return "", nil, err
 	}
-	abs, err := w.resolveProjectPath(project, clean)
+	full := joinRel(projectPrefix(project), clean)
+	rawEntries, err := w.root.ReadDir(full)
 	if err != nil {
-		return "", nil, err
-	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return "", nil, err
-	}
-	if !info.IsDir() {
-		return "", nil, ErrWrongType
-	}
-
-	dirEntries, err := os.ReadDir(abs)
-	if err != nil {
-		return "", nil, err
-	}
-	entries := make([]Entry, 0, len(dirEntries))
-	for _, entry := range dirEntries {
-		name := entry.Name()
-		if name == ".git" || entry.Type()&os.ModeSymlink != 0 {
-			continue
+		if errors.Is(err, safefs.ErrNotDir) {
+			return "", nil, ErrWrongType
 		}
-		rel := name
+		return "", nil, err
+	}
+	entries := make([]Entry, 0, len(rawEntries))
+	for _, entry := range rawEntries {
+		rel := entry.Name
 		if clean != "" {
-			rel = path.Join(clean, name)
+			rel = path.Join(clean, entry.Name)
 		}
 		switch {
-		case entry.IsDir():
-			entries = append(entries, Entry{Name: name, Path: rel, Type: "dir"})
-		case entry.Type().IsRegular():
-			fileInfo, err := entry.Info()
-			if err != nil {
-				continue
-			}
-			entries = append(entries, Entry{Name: name, Path: rel, Type: "file", Size: fileInfo.Size()})
+		case entry.IsDir:
+			entries = append(entries, Entry{Name: entry.Name, Path: rel, Type: "dir"})
+		case entry.Regular:
+			entries = append(entries, Entry{Name: entry.Name, Path: rel, Type: "file", Size: entry.Size})
 		}
 	}
 	sort.Slice(entries, func(i, j int) bool {

@@ -7,7 +7,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asdozzz/unitman-differ/internal/safefs"
 )
+
+func openGitRoot(t *testing.T, dir string) *safefs.Root {
+	t.Helper()
+	root, err := safefs.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root
+}
 
 func writeGitTestFile(t *testing.T, path, content string) {
 	t.Helper()
@@ -97,7 +109,7 @@ func TestStatusParsesAllStates(t *testing.T) {
 	writeGitTestFile(t, filepath.Join(dir, "untracked-dir", "nested.txt"), "nested\n")
 
 	svc := New()
-	changes, err := svc.Status(context.Background(), dir)
+	changes, err := svc.Status(context.Background(), dir, openGitRoot(t, dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +153,7 @@ func TestStatusSkipsIgnored(t *testing.T) {
 	gitCmd(t, dir, "add", ".gitignore")
 	gitCmd(t, dir, "commit", "-m", "ignore")
 	writeGitTestFile(t, filepath.Join(dir, "ignored.txt"), "ignored\n")
-	changes, err := New().Status(context.Background(), dir)
+	changes, err := New().Status(context.Background(), dir, openGitRoot(t, dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +167,7 @@ func TestStatusUnbornRepo(t *testing.T) {
 	writeGitTestFile(t, filepath.Join(dir, "staged.txt"), "staged\n")
 	gitCmd(t, dir, "add", "staged.txt")
 	writeGitTestFile(t, filepath.Join(dir, "untracked.txt"), "untracked\n")
-	changes, err := New().Status(context.Background(), dir)
+	changes, err := New().Status(context.Background(), dir, openGitRoot(t, dir))
 	if err != nil {
 		t.Fatal(err)
 	}

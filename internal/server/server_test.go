@@ -181,7 +181,10 @@ func TestFileAPIKinds(t *testing.T) {
 }
 
 func TestAPIPathTraversal(t *testing.T) {
-	h, _ := newServerTestHandler(t)
+	h, root := newServerTestHandler(t)
+	if err := os.Symlink(".git", filepath.Join(root, "backend", "meta-link")); err != nil {
+		t.Fatal(err)
+	}
 	requests := []struct {
 		path string
 		q    url.Values
@@ -190,6 +193,9 @@ func TestAPIPathTraversal(t *testing.T) {
 		{path: "/api/file", q: url.Values{"project": {"backend"}, "path": {".git/config"}}},
 		{path: "/api/files", q: url.Values{"project": {"backend"}, "path": {"../../"}}},
 		{path: "/api/file", q: url.Values{"project": {"../backend"}, "path": {"hello.txt"}}},
+		{path: "/api/file", q: url.Values{"project": {"backend"}, "path": {"meta-link/config"}}},
+		{path: "/api/download", q: url.Values{"project": {"backend"}, "path": {"meta-link/config"}}},
+		{path: "/api/zip", q: url.Values{"project": {"backend"}, "path": {"meta-link"}}},
 	}
 	for _, req := range requests {
 		rec := doRequest(t, h, http.MethodGet, queryTarget(req.path, req.q))
@@ -351,6 +357,25 @@ func TestZipEndpoint(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), ".git/config") {
 		t.Fatal("project zip must not contain .git")
+	}
+}
+
+func TestZipEndpointSkipsGitFile(t *testing.T) {
+	h, root := newServerTestHandler(t)
+	writeServerTestFile(t, filepath.Join(root, "frontend", ".git"), "gitdir: /outside/private\n")
+	writeServerTestFile(t, filepath.Join(root, "frontend", "real.txt"), "real")
+	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/zip", url.Values{"project": {"frontend"}}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("zip status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		if strings.HasSuffix(f.Name, "/.git") || f.Name == ".git" || f.Name == "frontend/.git" {
+			t.Fatalf("zip contains regular .git file: %q", f.Name)
+		}
 	}
 }
 
@@ -645,6 +670,48 @@ func TestDiffAPIMissingParams(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s status = %d, want 400", target, rec.Code)
 		}
+	}
+}
+
+func TestDiffAPIRejectsSymlinks(t *testing.T) {
+	h, root := newGitServerTestProject(t)
+	projectDir := filepath.Join(root, "backend")
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	writeServerTestFile(t, secret, "API-SECRET-OUTSIDE-WORKSPACE\n")
+	if err := os.Symlink(secret, filepath.Join(projectDir, "outside-link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/diff", url.Values{
+		"project": {"backend"},
+		"path":    {"outside-link.txt"},
+	}))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("untracked symlink diff status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "API-SECRET") {
+		t.Fatal("untracked symlink diff leaked secret")
+	}
+
+	unbornDir := filepath.Join(root, "unborn")
+	if err := os.MkdirAll(unbornDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serverGitCmd(t, unbornDir, "init", "-b", "main")
+	if err := os.Symlink(secret, filepath.Join(unbornDir, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	serverGitCmd(t, unbornDir, "add", "link.txt")
+	rec = doRequest(t, h, http.MethodGet, queryTarget("/api/diff", url.Values{
+		"project": {"unborn"},
+		"path":    {"link.txt"},
+	}))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unborn staged symlink diff status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "API-SECRET") {
+		t.Fatal("unborn staged symlink diff leaked secret")
 	}
 }
 

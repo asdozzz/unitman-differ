@@ -179,12 +179,15 @@ func TestResolveBlocksEscapes(t *testing.T) {
 	}
 	mkdirTest(t, filepath.Join(proj, ".git"))
 	writeTestFile(t, filepath.Join(proj, ".git", "config"), "secret")
+	if err := os.Symlink(".git", filepath.Join(proj, "meta-link")); err != nil {
+		t.Fatal(err)
+	}
 
 	w, err := Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{"../../secret", "/etc/passwd", "foo/../.git/config", ".git/config", "sub/ok.txt\x00", "outside-link", "inside-link"} {
+	for _, rel := range []string{"../../secret", "/etc/passwd", "foo/../.git/config", ".git/config", "sub/ok.txt\x00", "outside-link", "inside-link", "meta-link/config"} {
 		_, err := w.Resolve("proj", rel)
 		if !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("Resolve(%q) error = %v, want ErrInvalidPath", rel, err)

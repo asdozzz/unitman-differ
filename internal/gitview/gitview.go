@@ -1,15 +1,20 @@
-// Package gitview reads git status and diffs without modifying repositories.
+// Package gitview reads git status and diffs without modifying repositories
+// or executing repository-configured filters and diff drivers.
 package gitview
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"sort"
 	"strings"
 )
+
+// ErrUnsafePath means a diff target was a symlink or otherwise unsafe file.
+var ErrUnsafePath = errors.New("unsafe path")
 
 // Service runs read-only git commands.
 type Service struct{}
@@ -39,51 +44,6 @@ func (s *Service) Branch(ctx context.Context, dir string) string {
 		return strings.TrimSpace(string(out))
 	}
 	return ""
-}
-
-// Status returns staged, unstaged, untracked, deleted and conflicted changes.
-// Ignored files are omitted.
-func (s *Service) Status(ctx context.Context, dir string) ([]FileChange, error) {
-	out, err := s.run(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
-	if err != nil {
-		return nil, err
-	}
-	changes := make([]FileChange, 0)
-	for _, record := range bytes.Split(out, []byte{0}) {
-		if len(record) == 0 {
-			continue
-		}
-		if len(record) < 4 || record[2] != ' ' {
-			return nil, fmt.Errorf("unexpected git status record %q", record)
-		}
-		xy := string(record[:2])
-		changes = append(changes, FileChange{
-			Path:     string(record[3:]),
-			Status:   statusFromXY(xy),
-			Staged:   xy[0] != ' ' && xy[0] != '?',
-			Unstaged: xy[1] != ' ',
-		})
-	}
-	sort.Slice(changes, func(i, j int) bool {
-		return changes[i].Path < changes[j].Path
-	})
-	return changes, nil
-}
-
-func statusFromXY(xy string) string {
-	switch xy {
-	case "??":
-		return "untracked"
-	case "DD", "AU", "UD", "UA", "DU", "AA", "UU":
-		return "conflict"
-	}
-	if strings.ContainsRune(xy, 'A') {
-		return "added"
-	}
-	if strings.ContainsRune(xy, 'D') {
-		return "deleted"
-	}
-	return "modified"
 }
 
 func gitBaseArgs(dir string) []string {
@@ -136,4 +96,16 @@ func (s *Service) run(ctx context.Context, dir string, args ...string) ([]byte, 
 		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return out, nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }

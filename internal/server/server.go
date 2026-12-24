@@ -9,12 +9,13 @@ import (
 	"log"
 	"mime"
 	"net/http"
-	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/asdozzz/unitman-differ/internal/filetype"
 	"github.com/asdozzz/unitman-differ/internal/gitview"
+	"github.com/asdozzz/unitman-differ/internal/safefs"
 	"github.com/asdozzz/unitman-differ/internal/search"
 	"github.com/asdozzz/unitman-differ/internal/workspace"
 	"github.com/asdozzz/unitman-differ/internal/zipstream"
@@ -187,22 +188,12 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing project or path")
 		return
 	}
-	abs, err := s.ws.Resolve(project, relPath)
-	if err != nil {
-		writeWorkspaceError(w, err)
-		return
-	}
-	f, err := os.Open(abs)
+	f, info, clean, err := s.ws.OpenPath(project, relPath)
 	if err != nil {
 		writeWorkspaceError(w, err)
 		return
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		writeWorkspaceError(w, err)
-		return
-	}
 	if !info.Mode().IsRegular() {
 		writeError(w, http.StatusBadRequest, "not a regular file")
 		return
@@ -223,7 +214,7 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", mimeType)
-	http.ServeContent(w, r, filepath.Base(abs), info.ModTime(), f)
+	http.ServeContent(w, r, path.Base(clean), info.ModTime(), f)
 }
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -233,33 +224,23 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing project or path")
 		return
 	}
-	abs, err := s.ws.Resolve(project, relPath)
-	if err != nil {
-		writeWorkspaceError(w, err)
-		return
-	}
-	f, err := os.Open(abs)
+	f, info, clean, err := s.ws.OpenPath(project, relPath)
 	if err != nil {
 		writeWorkspaceError(w, err)
 		return
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		writeWorkspaceError(w, err)
-		return
-	}
 	if !info.Mode().IsRegular() {
 		writeError(w, http.StatusBadRequest, "not a regular file")
 		return
 	}
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(abs)})
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(clean)})
 	if disposition == "" {
 		disposition = "attachment"
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", disposition)
-	http.ServeContent(w, r, filepath.Base(abs), info.ModTime(), f)
+	http.ServeContent(w, r, path.Base(clean), info.ModTime(), f)
 }
 
 func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
@@ -274,17 +255,30 @@ func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
 		writeWorkspaceError(w, err)
 		return
 	}
-	relPath := query.Get("path")
-	var abs, baseName string
-	if relPath == "" {
-		abs, baseName = project.Dir, project.Name
-	} else {
-		abs, err = s.ws.Resolve(projectID, relPath)
-		if err != nil {
-			writeWorkspaceError(w, err)
-			return
-		}
-		baseName = filepath.Base(abs)
+	projectRoot, err := s.ws.ProjectFS(projectID)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	defer projectRoot.Close()
+	clean, err := safefs.CleanRel(query.Get("path"))
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	f, info, err := projectRoot.Open(clean)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	f.Close()
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		writeError(w, http.StatusBadRequest, "not a regular file or directory")
+		return
+	}
+	baseName := project.Name
+	if clean != "" {
+		baseName = path.Base(clean)
 	}
 	if baseName == "" || baseName == "." || baseName == string(filepath.Separator) {
 		baseName = project.Name
@@ -296,8 +290,8 @@ func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", disposition)
 	w.WriteHeader(http.StatusOK)
-	if err := zipstream.Write(r.Context(), w, abs, baseName); err != nil {
-		log.Printf("zip %s/%s: %v", projectID, relPath, err)
+	if err := zipstream.Write(r.Context(), w, projectRoot, clean, baseName); err != nil {
+		log.Printf("zip %s/%s: %v", projectID, clean, err)
 	}
 }
 
@@ -309,13 +303,31 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	roots := make([]search.Root, 0)
+	defer func() {
+		for _, root := range roots {
+			if root.FS != nil {
+				root.FS.Close()
+			}
+		}
+	}()
+	addRoot := func(project workspace.Project) error {
+		fsRoot, err := s.ws.ProjectFS(project.ID)
+		if err != nil {
+			return err
+		}
+		roots = append(roots, search.Root{ProjectID: project.ID, ProjectName: project.Name, FS: fsRoot})
+		return nil
+	}
 	if projectID := query.Get("project"); projectID != "" {
 		project, err := s.ws.Project(projectID)
 		if err != nil {
 			writeWorkspaceError(w, err)
 			return
 		}
-		roots = append(roots, search.Root{ProjectID: project.ID, ProjectName: project.Name, Dir: project.Dir})
+		if err := addRoot(project); err != nil {
+			writeWorkspaceError(w, err)
+			return
+		}
 	} else {
 		projects, err := s.ws.Projects()
 		if err != nil {
@@ -323,7 +335,10 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, project := range projects {
-			roots = append(roots, search.Root{ProjectID: project.ID, ProjectName: project.Name, Dir: project.Dir})
+			if err := addRoot(project); err != nil {
+				writeWorkspaceError(w, err)
+				return
+			}
 		}
 	}
 	results, truncated := search.Search(r.Context(), roots, q, 200)
@@ -362,7 +377,13 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	changes, err := s.git.Status(r.Context(), project.Dir)
+	projectRoot, err := s.ws.ProjectFS(projectID)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	defer projectRoot.Close()
+	changes, err := s.git.Status(r.Context(), project.Dir, projectRoot)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -396,7 +417,13 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "not a git repository")
 		return
 	}
-	changes, err := s.git.Status(r.Context(), project.Dir)
+	projectRoot, err := s.ws.ProjectFS(projectID)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	defer projectRoot.Close()
+	changes, err := s.git.Status(r.Context(), project.Dir, projectRoot)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -412,8 +439,12 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "file has no changes")
 		return
 	}
-	diff, err := s.git.Diff(r.Context(), project.Dir, *change)
+	diff, err := s.git.Diff(r.Context(), project.Dir, *change, projectRoot)
 	if err != nil {
+		if errors.Is(err, gitview.ErrUnsafePath) {
+			writeError(w, http.StatusBadRequest, "unsafe path")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

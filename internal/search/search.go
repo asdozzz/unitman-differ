@@ -1,22 +1,22 @@
 // Package search implements literal filename and content search without an
-// index, reading directly from the mounted workspace.
+// index, reading directly from the mounted workspace through safe filesystem
+// handles.
 package search
 
 import (
 	"context"
-	"io/fs"
-	"os"
-	"path/filepath"
+	"io"
 	"strings"
 
 	"github.com/asdozzz/unitman-differ/internal/filetype"
+	"github.com/asdozzz/unitman-differ/internal/safefs"
 )
 
-// Root is one project directory to search.
+// Root is one project filesystem to search.
 type Root struct {
 	ProjectID   string
 	ProjectName string
-	Dir         string
+	FS          *safefs.Root
 }
 
 // Result is one filename or content match.
@@ -38,86 +38,98 @@ func Search(ctx context.Context, roots []Root, query string, limit int) ([]Resul
 	}
 	lowerQuery := strings.ToLower(query)
 	truncated := false
+	stop := false
 
 	for _, root := range roots {
-		if ctx.Err() != nil {
+		if stop || ctx.Err() != nil {
 			break
 		}
-		_ = filepath.WalkDir(root.Dir, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				if p == root.Dir {
-					return walkErr
-				}
-				return nil
+		if root.FS == nil {
+			continue
+		}
+
+		var walk func(relDir string)
+		walk = func(relDir string) {
+			if stop || ctx.Err() != nil {
+				return
 			}
-			if ctx.Err() != nil {
-				return fs.SkipAll
-			}
-			if p == root.Dir {
-				return nil
-			}
-			if d.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			if d.IsDir() {
-				if filetype.IsSearchSkippedDir(d.Name()) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
-			rel, err := filepath.Rel(root.Dir, p)
+			entries, err := root.FS.ReadDir(relDir)
 			if err != nil {
-				return nil
+				return
 			}
-			rel = filepath.ToSlash(rel)
-			if strings.Contains(strings.ToLower(filepath.Base(p)), lowerQuery) {
-				if len(results) >= limit {
-					truncated = true
-					return fs.SkipAll
+			for _, entry := range entries {
+				if stop || ctx.Err() != nil {
+					return
 				}
-				results = append(results, Result{
-					ProjectID:   root.ProjectID,
-					ProjectName: root.ProjectName,
-					Path:        rel,
-					Kind:        "name",
-				})
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil || info.Size() > filetype.MaxTextSize {
-				return nil
-			}
-			data, err := os.ReadFile(p)
-			if err != nil || !filetype.IsText(data) {
-				return nil
-			}
-			for i, line := range strings.Split(string(data), "\n") {
-				line = strings.TrimSuffix(line, "\r")
-				if !strings.Contains(strings.ToLower(line), lowerQuery) {
+				rel := entry.Name
+				if relDir != "" {
+					rel = relDir + "/" + entry.Name
+				}
+				if entry.IsDir {
+					if filetype.IsSearchSkippedDir(entry.Name) {
+						continue
+					}
+					walk(rel)
 					continue
 				}
-				if len(results) >= limit {
-					truncated = true
-					return fs.SkipAll
+				if !entry.Regular {
+					continue
 				}
-				snippet := strings.ReplaceAll(line, "\t", " ")
-				results = append(results, Result{
-					ProjectID:   root.ProjectID,
-					ProjectName: root.ProjectName,
-					Path:        rel,
-					Kind:        "content",
-					Line:        i + 1,
-					Text:        truncateRunes(snippet, 300),
-				})
+
+				if strings.Contains(strings.ToLower(entry.Name), lowerQuery) {
+					if len(results) >= limit {
+						truncated = true
+						stop = true
+						return
+					}
+					results = append(results, Result{
+						ProjectID:   root.ProjectID,
+						ProjectName: root.ProjectName,
+						Path:        rel,
+						Kind:        "name",
+					})
+					continue
+				}
+
+				if entry.Size > filetype.MaxTextSize {
+					continue
+				}
+				f, info, err := root.FS.Open(rel)
+				if err != nil {
+					continue
+				}
+				if !info.Mode().IsRegular() {
+					f.Close()
+					continue
+				}
+				data, err := io.ReadAll(io.LimitReader(f, filetype.MaxTextSize+1))
+				f.Close()
+				if err != nil || int64(len(data)) > filetype.MaxTextSize || !filetype.IsText(data) {
+					continue
+				}
+				for i, line := range strings.Split(string(data), "\n") {
+					line = strings.TrimSuffix(line, "\r")
+					if !strings.Contains(strings.ToLower(line), lowerQuery) {
+						continue
+					}
+					if len(results) >= limit {
+						truncated = true
+						stop = true
+						return
+					}
+					snippet := strings.ReplaceAll(line, "\t", " ")
+					results = append(results, Result{
+						ProjectID:   root.ProjectID,
+						ProjectName: root.ProjectName,
+						Path:        rel,
+						Kind:        "content",
+						Line:        i + 1,
+						Text:        truncateRunes(snippet, 300),
+					})
+				}
 			}
-			return nil
-		})
-		if truncated || ctx.Err() != nil {
-			break
 		}
+		walk("")
 	}
 	return results, truncated
 }

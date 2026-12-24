@@ -26,11 +26,16 @@ func findChange(t *testing.T, changes []FileChange, path string) FileChange {
 
 func statusOf(t *testing.T, svc *Service, dir string) []FileChange {
 	t.Helper()
-	changes, err := svc.Status(context.Background(), dir)
+	changes, err := svc.Status(context.Background(), dir, openGitRoot(t, dir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return changes
+}
+
+func diffOf(t *testing.T, svc *Service, dir string, change FileChange) (Diff, error) {
+	t.Helper()
+	return svc.Diff(context.Background(), dir, change, openGitRoot(t, dir))
 }
 
 func TestDiffModifiedFile(t *testing.T) {
@@ -42,7 +47,7 @@ func TestDiffModifiedFile(t *testing.T) {
 
 	svc := New()
 	change := findChange(t, statusOf(t, svc, dir), "file.txt")
-	diff, err := svc.Diff(context.Background(), dir, change)
+	diff, err := diffOf(t, svc, dir, change)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +96,7 @@ func TestDiffStagedNewFile(t *testing.T) {
 	if change.Status != "added" {
 		t.Fatalf("change = %+v, want added", change)
 	}
-	diff, err := svc.Diff(context.Background(), dir, change)
+	diff, err := diffOf(t, svc, dir, change)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +120,7 @@ func TestDiffUntrackedFile(t *testing.T) {
 	writeGitTestFile(t, filepath.Join(dir, "untracked.txt"), "hello\nworld\n")
 	svc := New()
 	change := findChange(t, statusOf(t, svc, dir), "untracked.txt")
-	diff, err := svc.Diff(context.Background(), dir, change)
+	diff, err := diffOf(t, svc, dir, change)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +148,7 @@ func TestDiffUnbornRepo(t *testing.T) {
 	changes := statusOf(t, svc, dir)
 	for _, path := range []string{"staged.txt", "untracked.txt"} {
 		change := findChange(t, changes, path)
-		diff, err := svc.Diff(context.Background(), dir, change)
+		diff, err := diffOf(t, svc, dir, change)
 		if err != nil {
 			t.Fatalf("Diff(%s): %v", path, err)
 		}
@@ -166,7 +171,7 @@ func TestDiffDeletedAndBinary(t *testing.T) {
 
 	svc := New()
 	changes := statusOf(t, svc, dir)
-	deletedDiff, err := svc.Diff(context.Background(), dir, findChange(t, changes, "deleted.txt"))
+	deletedDiff, err := diffOf(t, svc, dir, findChange(t, changes, "deleted.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +183,7 @@ func TestDiffDeletedAndBinary(t *testing.T) {
 			t.Errorf("deleted line %d = %+v", i, line)
 		}
 	}
-	binaryDiff, err := svc.Diff(context.Background(), dir, findChange(t, changes, "image.bin"))
+	binaryDiff, err := diffOf(t, svc, dir, findChange(t, changes, "image.bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,14 +199,14 @@ func TestDiffTooLargeAndEmptyUntracked(t *testing.T) {
 	svc := New()
 	changes := statusOf(t, svc, dir)
 
-	bigDiff, err := svc.Diff(context.Background(), dir, findChange(t, changes, "big.txt"))
+	bigDiff, err := diffOf(t, svc, dir, findChange(t, changes, "big.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bigDiff.TooLarge || len(bigDiff.Hunks) != 0 {
 		t.Fatalf("big diff = %+v, want TooLarge with no hunks", bigDiff)
 	}
-	emptyDiff, err := svc.Diff(context.Background(), dir, findChange(t, changes, "empty.txt"))
+	emptyDiff, err := diffOf(t, svc, dir, findChange(t, changes, "empty.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +279,7 @@ func TestDiffDoesNotExecuteRepoCommands(t *testing.T) {
 
 	svc := New()
 	change := findChange(t, statusOf(t, svc, dir), "file.txt")
-	diff, err := svc.Diff(context.Background(), dir, change)
+	diff, err := diffOf(t, svc, dir, change)
 	if err != nil {
 		t.Fatal(err)
 	}

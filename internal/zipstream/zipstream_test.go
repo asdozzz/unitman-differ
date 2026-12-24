@@ -8,7 +8,19 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/asdozzz/unitman-differ/internal/safefs"
 )
+
+func openZipRoot(t *testing.T, dir string) *safefs.Root {
+	t.Helper()
+	root, err := safefs.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root
+}
 
 func writeZipTestFile(t *testing.T, path, content string) {
 	t.Helper()
@@ -51,7 +63,7 @@ func TestWriteZipDirectory(t *testing.T) {
 	writeZipTestFile(t, filepath.Join(project, "empty.txt"), "")
 
 	var buf bytes.Buffer
-	if err := Write(context.Background(), &buf, project, "project"); err != nil {
+	if err := Write(context.Background(), &buf, openZipRoot(t, root), "project", "project"); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
 	entries := readZipEntries(t, buf.Bytes())
@@ -80,7 +92,23 @@ func TestWriteZipSkipsGitAndSymlinks(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := Write(context.Background(), &buf, project, "project"); err != nil {
+	if err := Write(context.Background(), &buf, openZipRoot(t, root), "project", "project"); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	entries := readZipEntries(t, buf.Bytes())
+	if len(entries) != 1 || entries["project/real.txt"] != "real" {
+		t.Fatalf("entries = %v, want only project/real.txt", entries)
+	}
+}
+
+func TestWriteZipSkipsRegularGitFile(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	writeZipTestFile(t, filepath.Join(project, ".git"), "gitdir: /outside/private")
+	writeZipTestFile(t, filepath.Join(project, "real.txt"), "real")
+
+	var buf bytes.Buffer
+	if err := Write(context.Background(), &buf, openZipRoot(t, root), "project", "project"); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
 	entries := readZipEntries(t, buf.Bytes())
@@ -95,7 +123,7 @@ func TestWriteZipSingleFile(t *testing.T) {
 	writeZipTestFile(t, file, "hello")
 
 	var buf bytes.Buffer
-	if err := Write(context.Background(), &buf, file, "notes.txt"); err != nil {
+	if err := Write(context.Background(), &buf, openZipRoot(t, root), "notes.txt", "notes.txt"); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
 	entries := readZipEntries(t, buf.Bytes())
@@ -111,7 +139,7 @@ func TestWriteZipStopsOnCanceledContext(t *testing.T) {
 	cancel()
 
 	var buf bytes.Buffer
-	err := Write(ctx, &buf, root, "root")
+	err := Write(ctx, &buf, openZipRoot(t, root), "", "root")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Write() error = %v, want context.Canceled", err)
 	}

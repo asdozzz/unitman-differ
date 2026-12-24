@@ -1,85 +1,108 @@
-// Package zipstream writes directories or files as streaming zip archives.
+// Package zipstream writes files or directories as streaming zip archives
+// using safe descriptor-relative filesystem access.
 package zipstream
 
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
+
+	"github.com/asdozzz/unitman-differ/internal/safefs"
 )
 
-// Write streams srcPath (a file or directory) as a zip archive into w.
-// Directory entries are stored under baseName; .git directories, symlinks and
-// other non-regular files are skipped.
-func Write(ctx context.Context, w io.Writer, srcPath, baseName string) error {
+// Write streams root/relPath as a zip archive into w. Directories are stored
+// under baseName; .git entries, symlinks and other non-regular files are
+// skipped by safefs.
+func Write(ctx context.Context, w io.Writer, root *safefs.Root, relPath, baseName string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	info, err := os.Lstat(srcPath)
+	if root == nil {
+		return fmt.Errorf("nil filesystem root")
+	}
+	clean, err := safefs.CleanRel(relPath)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing symlink %q", srcPath)
+	f, info, err := root.Open(clean)
+	if err != nil {
+		return err
 	}
-	if !info.IsDir() {
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("not a regular file: %q", srcPath)
-		}
+	if info.IsDir() {
+		f.Close()
 		zw := zip.NewWriter(w)
-		if err := addFile(ctx, zw, srcPath, baseName, info); err != nil {
+		if err := addDir(ctx, zw, root, clean, baseName, ""); err != nil {
 			_ = zw.Close()
 			return err
 		}
 		return zw.Close()
 	}
-
-	zw := zip.NewWriter(w)
-	walkErr := filepath.WalkDir(srcPath, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if p == srcPath {
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if d.IsDir() {
-			if d.Name() == ".git" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		fileInfo, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if !fileInfo.Mode().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(srcPath, p)
-		if err != nil {
-			return err
-		}
-		name := path.Join(baseName, filepath.ToSlash(rel))
-		return addFile(ctx, zw, p, name, fileInfo)
-	})
-	if walkErr != nil {
-		_ = zw.Close()
-		return walkErr
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return fmt.Errorf("not a regular file")
 	}
+	zw := zip.NewWriter(w)
+	if err := addOpenFile(ctx, zw, f, info, baseName); err != nil {
+		f.Close()
+		_ = zw.Close()
+		return err
+	}
+	f.Close()
 	return zw.Close()
 }
 
-func addFile(ctx context.Context, zw *zip.Writer, srcPath, name string, info fs.FileInfo) error {
+func addDir(ctx context.Context, zw *zip.Writer, root *safefs.Root, fsDir, baseName, relFromBase string) error {
+	entries, err := root.ReadDir(fsDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		childFS := entry.Name
+		if fsDir != "" {
+			childFS = fsDir + "/" + entry.Name
+		}
+		childRel := entry.Name
+		if relFromBase != "" {
+			childRel = path.Join(relFromBase, entry.Name)
+		}
+		if entry.IsDir {
+			if err := addDir(ctx, zw, root, childFS, baseName, childRel); err != nil {
+				return err
+			}
+			continue
+		}
+		if !entry.Regular {
+			continue
+		}
+		f, info, err := root.Open(childFS)
+		if err != nil {
+			if errors.Is(err, safefs.ErrInvalidPath) || errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			f.Close()
+			continue
+		}
+		err = addOpenFile(ctx, zw, f, info, path.Join(baseName, childRel))
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func addOpenFile(ctx context.Context, zw *zip.Writer, f *os.File, info fs.FileInfo, name string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -93,11 +116,6 @@ func addFile(ctx context.Context, zw *zip.Writer, srcPath, name string, info fs.
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(srcPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	_, err = io.Copy(out, ctxReader{ctx: ctx, r: f})
 	return err
 }

@@ -3,7 +3,6 @@ package workspace
 import (
 	"errors"
 	"io"
-	"os"
 
 	"github.com/asdozzz/unitman-differ/internal/filetype"
 )
@@ -19,31 +18,14 @@ type Preview struct {
 
 // Preview inspects a regular file and returns its preview representation.
 func (w *Workspace) Preview(projectID, relPath string) (Preview, error) {
-	project, err := w.Project(projectID)
-	if err != nil {
-		return Preview{}, err
-	}
-	clean, err := cleanRelPath(relPath)
-	if err != nil {
-		return Preview{}, err
-	}
-	abs, err := w.resolveProjectPath(project, clean)
-	if err != nil {
-		return Preview{}, err
-	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return Preview{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return Preview{}, ErrWrongType
-	}
-
-	f, err := os.Open(abs)
+	f, info, clean, err := w.OpenPath(projectID, relPath)
 	if err != nil {
 		return Preview{}, err
 	}
 	defer f.Close()
+	if !info.Mode().IsRegular() {
+		return Preview{}, ErrWrongType
+	}
 
 	header := make([]byte, 512)
 	n, err := io.ReadFull(f, header)

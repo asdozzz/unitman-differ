@@ -8,7 +8,18 @@ import (
 	"testing"
 
 	"github.com/asdozzz/unitman-differ/internal/filetype"
+	"github.com/asdozzz/unitman-differ/internal/safefs"
 )
+
+func openSearchRoot(t *testing.T, dir string) *safefs.Root {
+	t.Helper()
+	root, err := safefs.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root
+}
 
 func writeSearchTestFile(t *testing.T, path, content string) {
 	t.Helper()
@@ -24,7 +35,7 @@ func TestSearchNameAndContent(t *testing.T) {
 	dir := t.TempDir()
 	writeSearchTestFile(t, filepath.Join(dir, "README.md"), "Hello World\nsecond line with Needle here\nthird line\n")
 	writeSearchTestFile(t, filepath.Join(dir, "NeedleFile.txt"), "needle in content too\n")
-	roots := []Root{{ProjectID: "p1", ProjectName: "Project One", Dir: dir}}
+	roots := []Root{{ProjectID: "p1", ProjectName: "Project One", FS: openSearchRoot(t, dir)}}
 	results, truncated := Search(context.Background(), roots, "nEeDlE", 10)
 	if truncated {
 		t.Fatal("truncated = true, want false")
@@ -54,8 +65,8 @@ func TestSearchAcrossProjects(t *testing.T) {
 	writeSearchTestFile(t, filepath.Join(dirA, "a.txt"), "shared value")
 	writeSearchTestFile(t, filepath.Join(dirB, "b.txt"), "shared value")
 	roots := []Root{
-		{ProjectID: "a", ProjectName: "Alpha", Dir: dirA},
-		{ProjectID: "b", ProjectName: "Beta", Dir: dirB},
+		{ProjectID: "a", ProjectName: "Alpha", FS: openSearchRoot(t, dirA)},
+		{ProjectID: "b", ProjectName: "Beta", FS: openSearchRoot(t, dirB)},
 	}
 	results, truncated := Search(context.Background(), roots, "shared", 10)
 	if truncated || len(results) != 2 {
@@ -83,14 +94,22 @@ func TestSearchSkipsBinaryLargeAndIgnored(t *testing.T) {
 	big := "needle" + strings.Repeat("a", int(filetype.MaxTextSize))
 	writeSearchTestFile(t, filepath.Join(dir, "big.txt"), big)
 	writeSearchTestFile(t, filepath.Join(dir, "big-needle.txt"), "x")
+	gitFileDir := t.TempDir()
+	writeSearchTestFile(t, filepath.Join(gitFileDir, ".git"), "gitdir: /outside/private-needle")
 
-	roots := []Root{{ProjectID: "p", ProjectName: "P", Dir: dir}}
+	roots := []Root{
+		{ProjectID: "p", ProjectName: "P", FS: openSearchRoot(t, dir)},
+		{ProjectID: "p2", ProjectName: "P2", FS: openSearchRoot(t, gitFileDir)},
+	}
 	results, truncated := Search(context.Background(), roots, "needle", 50)
 	if truncated {
 		t.Fatal("truncated = true, want false")
 	}
 	got := map[string][]string{}
 	for _, r := range results {
+		if r.ProjectID == "p2" {
+			t.Fatalf("search returned result from project containing regular .git file: %+v", r)
+		}
 		got[r.Path] = append(got[r.Path], r.Kind)
 	}
 	wantPaths := []string{"big-needle.txt", "src/ok.txt"}
@@ -110,7 +129,7 @@ func TestSearchLimitAndTruncated(t *testing.T) {
 	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
 		writeSearchTestFile(t, filepath.Join(dir, name), "match")
 	}
-	roots := []Root{{ProjectID: "p", ProjectName: "P", Dir: dir}}
+	roots := []Root{{ProjectID: "p", ProjectName: "P", FS: openSearchRoot(t, dir)}}
 	results, truncated := Search(context.Background(), roots, "match", 2)
 	if len(results) != 2 || !truncated {
 		t.Fatalf("limit 2: results=%d truncated=%v, want 2 and true", len(results), truncated)
@@ -126,7 +145,7 @@ func TestSearchCanceledContext(t *testing.T) {
 	writeSearchTestFile(t, filepath.Join(dir, "a.txt"), "match")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	results, _ := Search(ctx, []Root{{ProjectID: "p", ProjectName: "P", Dir: dir}}, "match", 10)
+	results, _ := Search(ctx, []Root{{ProjectID: "p", ProjectName: "P", FS: openSearchRoot(t, dir)}}, "match", 10)
 	if len(results) != 0 {
 		t.Fatalf("results = %+v, want none for canceled context", results)
 	}
