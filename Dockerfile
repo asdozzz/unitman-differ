@@ -17,5 +17,4 @@ ENV UNITMAN_DIR=/workspace \
     UNITMAN_PORT=8080 \
     HOME=/tmp
 USER 65532:65532
-EXPOSE 8080
 ENTRYPOINT ["unitman-differ"]

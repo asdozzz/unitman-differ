@@ -96,6 +96,9 @@ docker run --rm \
 
 ## Публикация образа
 
+Образ собирается с `LABEL unitman.keep=true`: очистка образов на раннере
+(`docker image prune -af --filter label!=unitman.keep=true`) его не удаляет.
+
 Workflow [`.github/workflows/publish-image.yml`](.github/workflows/publish-image.yml) собирает и публикует образ в GHCR (`ghcr.io/asdozzz/unitman-differ`):
 
 - push в `main` → теги `main`, `latest`, `sha-...`;

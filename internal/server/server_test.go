@@ -830,3 +830,11 @@ func TestHealthzEndpoint(t *testing.T) {
 		t.Fatalf("Cache-Control = %q, want no-store", got)
 	}
 }
+
+func TestHealthzEndpointDoesNotDependOnWorkspace(t *testing.T) {
+	h := New(nil)
+	rec := doRequest(t, h, http.MethodGet, "/healthz")
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok\n" {
+		t.Fatalf("status = %d, body = %q; want 200 ok", rec.Code, rec.Body.String())
+	}
+}
