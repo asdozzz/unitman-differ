@@ -1,0 +1,409 @@
+import { ApiError, getProjects, getFiles, getFile, zipUrl } from './api.mjs';
+import { parseState, buildQuery } from './state.mjs';
+import { el, clear, icon } from './dom.mjs';
+import { renderProjectList, renderSidebar, renderFilePreview } from './files-view.mjs';
+
+const dom = {
+  brandLink: document.getElementById('brand-link'),
+  projectPickerWrap: document.getElementById('project-picker-wrap'),
+  projectSelect: document.getElementById('project-select'),
+  searchForm: document.getElementById('search-form'),
+  searchInput: document.getElementById('search-input'),
+  searchIcon: document.querySelector('.search-icon-slot'),
+  refreshButton: document.getElementById('refresh-button'),
+  refreshIcon: document.querySelector('.refresh-icon'),
+  status: document.getElementById('status'),
+  banner: document.getElementById('banner'),
+  sidebar: document.getElementById('sidebar'),
+  content: document.getElementById('content'),
+};
+
+const app = {
+  projects: [],
+  state: parseState(window.location.search),
+  expandedDirs: new Set(),
+  treeCache: new Map(),
+  preview: null,
+  fileError: '',
+  loadedProjectId: '',
+};
+
+let generation = 0;
+let controller = null;
+let busy = false;
+let renderedOnce = false;
+
+function isAbortError(err) {
+  return Boolean(err) && (err.name === 'AbortError' || err.code === 20);
+}
+
+function isPlainLeftClick(event) {
+  return !event.defaultPrevented
+    && event.button === 0
+    && !event.metaKey
+    && !event.ctrlKey
+    && !event.shiftKey
+    && !event.altKey;
+}
+
+function setBusy(value) {
+  busy = value;
+  dom.refreshButton.disabled = value;
+  dom.refreshButton.classList.toggle('is-loading', value);
+  if (value) {
+    dom.refreshButton.setAttribute('aria-busy', 'true');
+  } else {
+    dom.refreshButton.removeAttribute('aria-busy');
+  }
+}
+
+function setStatus(text, isError = false) {
+  dom.status.textContent = text;
+  dom.status.classList.toggle('is-error', isError);
+}
+
+function showBanner(text) {
+  dom.banner.textContent = text;
+  dom.banner.hidden = false;
+}
+
+function hideBanner() {
+  dom.banner.textContent = '';
+  dom.banner.hidden = true;
+}
+
+function syncURL(replace = false) {
+  const query = buildQuery(app.state);
+  const url = `${window.location.pathname}${query}`;
+  if (replace) {
+    window.history.replaceState(null, '', url);
+  } else {
+    window.history.pushState(null, '', url);
+  }
+}
+
+function projectHref(project, state = app.state) {
+  return `/${buildQuery({ ...state, project: project.id })}`;
+}
+
+function openProject(projectId) {
+  navigate({ project: projectId, path: '', view: 'files', q: '' });
+}
+
+function openFile(filePath) {
+  navigate({ ...app.state, path: filePath, view: 'files', q: '' });
+}
+
+function navigate(nextState) {
+  app.state = {
+    project: nextState.project || '',
+    path: nextState.path || '',
+    view: nextState.view === 'changes' ? 'changes' : 'files',
+    q: nextState.q || '',
+  };
+  syncURL(false);
+  loadView({ refresh: false });
+}
+
+function expandAncestors(filePath, expanded) {
+  let index = filePath.lastIndexOf('/');
+  while (index > 0) {
+    const dir = filePath.slice(0, index);
+    expanded.add(dir);
+    index = dir.lastIndexOf('/');
+  }
+}
+
+async function loadView({ refresh = false } = {}) {
+  const myGen = ++generation;
+  if (controller) controller.abort();
+  controller = new AbortController();
+  const signal = controller.signal;
+
+  setBusy(true);
+  if (refresh) {
+    setStatus('Обновление…');
+  } else {
+    setStatus('Загрузка…');
+    if (!renderedOnce) {
+      clear(dom.content);
+      dom.content.append(el('div', { class: 'empty-state' }, el('p', {}, 'Загрузка…')));
+    }
+  }
+
+  try {
+    const projectsResp = await getProjects(signal);
+    if (myGen !== generation) return;
+    const projects = projectsResp.projects || [];
+    let state = app.state;
+    let notice = '';
+
+    if (!state.project && !state.q && projects.length === 1) {
+      state = { ...state, project: projects[0].id };
+      app.state = state;
+      syncURL(true);
+    }
+
+    let project = state.project ? projects.find((p) => p.id === state.project) || null : null;
+    if (state.project && !project) {
+      state = { ...state, project: '', path: '', view: 'files' };
+      app.state = state;
+      syncURL(true);
+      notice = 'Проект больше не существует — показан список проектов.';
+      project = null;
+    }
+
+    if (project && app.loadedProjectId !== project.id) {
+      app.expandedDirs = new Set();
+      app.treeCache = new Map();
+    }
+
+    let treeCache = new Map();
+    let preview = null;
+    let fileError = '';
+
+    if (project) {
+      const expanded = new Set(app.expandedDirs);
+      if (state.path) expandAncestors(state.path, expanded);
+      const newTree = new Map();
+
+      const rootResp = await getFiles(project.id, '', signal);
+      if (myGen !== generation) return;
+      newTree.set('', rootResp.entries || []);
+
+      for (const dir of [...expanded]) {
+        try {
+          const resp = await getFiles(project.id, dir, signal);
+          if (myGen !== generation) return;
+          newTree.set(dir, resp.entries || []);
+        } catch (err) {
+          if (isAbortError(err)) return;
+          if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
+            expanded.delete(dir);
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (state.path) {
+        try {
+          preview = await getFile(project.id, state.path, signal);
+          if (myGen !== generation) return;
+        } catch (err) {
+          if (isAbortError(err)) return;
+          if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
+            fileError = err.status === 404
+              ? 'Файл не найден — возможно, его удалили или переименовали.'
+              : 'Не удалось открыть файл: это не обычный файл.';
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      app.expandedDirs = expanded;
+      treeCache = newTree;
+    } else {
+      app.expandedDirs = new Set();
+      app.treeCache = new Map();
+    }
+
+    app.projects = projects;
+    app.state = state;
+    app.treeCache = treeCache;
+    app.preview = preview;
+    app.fileError = fileError;
+    app.loadedProjectId = project ? project.id : '';
+    renderedOnce = true;
+
+    render();
+    if (notice) {
+      showBanner(notice);
+    } else {
+      hideBanner();
+    }
+    const time = new Date().toLocaleTimeString('ru-RU', { hour12: false });
+    setStatus(`Обновлено в ${time}`);
+  } catch (err) {
+    if (isAbortError(err) || myGen !== generation) return;
+    if (refresh && renderedOnce) {
+      showBanner(`Не удалось обновить данные: ${err.message}`);
+      setStatus('Ошибка обновления', true);
+    } else {
+      renderedOnce = true;
+      dom.sidebar.hidden = true;
+      clear(dom.sidebar);
+      clear(dom.content);
+      dom.content.append(el(
+        'div',
+        { class: 'empty-state error-state' },
+        icon('empty', 'empty-icon'),
+        el('h2', {}, 'Не удалось загрузить данные'),
+        el('p', {}, err.message),
+      ));
+      showBanner(`Не удалось загрузить данные: ${err.message}`);
+      setStatus('Ошибка загрузки', true);
+    }
+  } finally {
+    if (myGen === generation) setBusy(false);
+  }
+}
+
+function renderHeaderControls() {
+  clear(dom.projectSelect);
+  if (!app.projects.length) {
+    dom.projectPickerWrap.hidden = true;
+  } else {
+    dom.projectPickerWrap.hidden = false;
+    dom.projectSelect.append(el('option', { value: '' }, 'Все проекты'));
+    for (const project of app.projects) {
+      const suffix = project.git && project.branch ? ` · ${project.branch}` : '';
+      dom.projectSelect.append(el('option', { value: project.id }, `${project.name}${suffix}`));
+    }
+    dom.projectSelect.value = app.state.project || '';
+  }
+  dom.searchInput.value = app.state.q || '';
+}
+
+function renderProjectHeader(project) {
+  const titleRow = el(
+    'div',
+    { class: 'project-title-row' },
+    el('div', { class: 'project-title' }, icon('folder'), el('h1', {}, project.name)),
+    el(
+      'div',
+      { class: 'project-actions' },
+      project.git
+        ? el('span', { class: 'badge badge-git' }, icon('branch'), project.branch || 'git')
+        : el('span', { class: 'badge' }, 'без git'),
+      el(
+        'a',
+        { class: 'btn btn-sm', href: zipUrl(project.id), title: 'Скачать проект в zip' },
+        icon('download'),
+        'Скачать .zip',
+      ),
+    ),
+  );
+  const tabs = el(
+    'nav',
+    { class: 'tabs', 'aria-label': 'Разделы проекта' },
+    el(
+      'a',
+      {
+        class: 'tab is-active',
+        href: projectHref(project, { ...app.state, project: project.id, path: '', view: 'files', q: '' }),
+        onClick: (event) => {
+          if (!isPlainLeftClick(event)) return;
+          event.preventDefault();
+          openProject(project.id);
+        },
+      },
+      'Файлы',
+    ),
+  );
+  return el('div', { class: 'project-header' }, titleRow, tabs);
+}
+
+function renderSidebarOnly() {
+  const project = app.projects.find((p) => p.id === app.state.project);
+  if (!project) return;
+  renderSidebar(dom.sidebar, {
+    project,
+    treeCache: app.treeCache,
+    expandedDirs: app.expandedDirs,
+    selectedPath: app.state.view === 'files' ? app.state.path : '',
+    onToggleDir: toggleDir,
+    onOpenFile: openFile,
+  });
+}
+
+function render() {
+  renderHeaderControls();
+  const project = app.projects.find((p) => p.id === app.state.project) || null;
+  if (!project) {
+    dom.sidebar.hidden = true;
+    clear(dom.sidebar);
+    clear(dom.content);
+    dom.content.append(renderProjectList(app.projects, openProject));
+    return;
+  }
+
+  dom.sidebar.hidden = false;
+  renderSidebarOnly();
+  clear(dom.content);
+  dom.content.append(renderProjectHeader(project));
+  dom.content.append(renderFilePreview({
+    project,
+    path: app.state.path,
+    preview: app.preview,
+    fileError: app.fileError,
+  }));
+}
+
+async function toggleDir(dirPath) {
+  if (!app.state.project) return;
+  if (app.expandedDirs.has(dirPath)) {
+    app.expandedDirs.delete(dirPath);
+    for (const path of [...app.expandedDirs]) {
+      if (path.startsWith(`${dirPath}/`)) app.expandedDirs.delete(path);
+    }
+    renderSidebarOnly();
+    return;
+  }
+
+  app.expandedDirs.add(dirPath);
+  if (app.treeCache.has(dirPath)) {
+    renderSidebarOnly();
+    return;
+  }
+  renderSidebarOnly();
+
+  const projectId = app.state.project;
+  const myGen = generation;
+  try {
+    const resp = await getFiles(projectId, dirPath, controller ? controller.signal : undefined);
+    if (myGen !== generation || app.state.project !== projectId) return;
+    app.treeCache.set(dirPath, resp.entries || []);
+    renderSidebarOnly();
+  } catch (err) {
+    if (isAbortError(err) || myGen !== generation || app.state.project !== projectId) return;
+    app.expandedDirs.delete(dirPath);
+    showBanner(`Не удалось открыть папку: ${err.message}`);
+    renderSidebarOnly();
+  }
+}
+
+function init() {
+  dom.refreshIcon.append(icon('refresh'));
+  dom.searchIcon.append(icon('search'));
+
+  dom.refreshButton.addEventListener('click', () => {
+    if (!busy) loadView({ refresh: true });
+  });
+
+  dom.projectSelect.addEventListener('change', () => {
+    const id = dom.projectSelect.value;
+    if (id === (app.state.project || '')) return;
+    navigate({ project: id, path: '', view: 'files', q: '' });
+  });
+
+  dom.searchForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+  });
+
+  dom.brandLink.addEventListener('click', (event) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    navigate({ project: '', path: '', view: 'files', q: '' });
+  });
+
+  window.addEventListener('popstate', () => {
+    app.state = parseState(window.location.search);
+    loadView({ refresh: false });
+  });
+
+  loadView({ refresh: false });
+}
+
+init();

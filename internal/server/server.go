@@ -18,6 +18,7 @@ import (
 	"github.com/asdozzz/unitman-differ/internal/search"
 	"github.com/asdozzz/unitman-differ/internal/workspace"
 	"github.com/asdozzz/unitman-differ/internal/zipstream"
+	"github.com/asdozzz/unitman-differ/web"
 )
 
 type Server struct {
@@ -36,6 +37,8 @@ type projectResponse struct {
 func New(ws *workspace.Workspace) http.Handler {
 	s := &Server{ws: ws, git: gitview.New()}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.handleIndex)
+	mux.HandleFunc("GET /static/{file}", s.handleStatic)
 	mux.HandleFunc("GET /api/projects", s.handleProjects)
 	mux.HandleFunc("GET /api/files", s.handleFiles)
 	mux.HandleFunc("GET /api/file", s.handleFile)
@@ -50,6 +53,75 @@ func New(ws *workspace.Workspace) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	data, err := fs.ReadFile(web.Assets, "index.html")
+	if err != nil {
+		log.Printf("read embedded index.html: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(data); err != nil {
+		log.Printf("write index.html: %v", err)
+	}
+}
+
+func validStaticName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !isAlnum {
+				return false
+			}
+			continue
+		}
+		if !isAlnum && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func staticContentType(name string) string {
+	switch filepath.Ext(name) {
+	case ".mjs", ".js":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	default:
+		return mime.TypeByExtension(filepath.Ext(name))
+	}
+}
+
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("file")
+	if !validStaticName(name) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	data, err := fs.ReadFile(web.Assets, "static/"+name)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	contentType := staticContentType(name)
+	if contentType == "" {
+		contentType = http.DetectContentType(data)
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(data); err != nil {
+		log.Printf("write static %s: %v", name, err)
+	}
 }
 
 func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {

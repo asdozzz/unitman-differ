@@ -647,3 +647,55 @@ func TestDiffAPIMissingParams(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticUI(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	rec := doRequest(t, h, http.MethodGet, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/html") {
+		t.Fatalf("GET / Content-Type = %q, want text/html", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("GET / Cache-Control = %q, want no-store", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("GET / X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if !strings.Contains(rec.Body.String(), "/static/app.mjs") {
+		t.Fatalf("GET / body does not reference /static/app.mjs: %s", rec.Body.String())
+	}
+
+	rec = doRequest(t, h, http.MethodGet, "/static/app.mjs")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /static/app.mjs status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/javascript") {
+		t.Fatalf("GET /static/app.mjs Content-Type = %q, want text/javascript", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("GET /static/app.mjs Cache-Control = %q, want no-store", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("GET /static/app.mjs X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if rec.Body.Len() == 0 {
+		t.Fatal("GET /static/app.mjs returned empty body")
+	}
+
+	rec = doRequest(t, h, http.MethodGet, "/static/app.css")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /static/app.css status = %d", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/css") {
+		t.Fatalf("GET /static/app.css Content-Type = %q, want text/css", got)
+	}
+
+	for _, target := range []string{"/unknown", "/static/", "/static/..%2fserver.go", "/static/missing.js"} {
+		rec := doRequest(t, h, http.MethodGet, target)
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusBadRequest {
+			t.Errorf("GET %s status = %d, want 404/400", target, rec.Code)
+		}
+	}
+}
