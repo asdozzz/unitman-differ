@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -406,5 +407,144 @@ func TestSearchAPIUnknownProject(t *testing.T) {
 	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/search", url.Values{"q": {"hello"}, "project": {"missing"}}))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func serverGitCmd(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+func TestChangesAPI(t *testing.T) {
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "backend")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serverGitCmd(t, projectDir, "init", "-b", "main")
+	serverGitCmd(t, projectDir, "config", "user.name", "test")
+	serverGitCmd(t, projectDir, "config", "user.email", "test@example.com")
+	writeServerTestFile(t, filepath.Join(projectDir, ".gitignore"), "ignored.txt\n")
+	writeServerTestFile(t, filepath.Join(projectDir, "a.txt"), "v1\n")
+	serverGitCmd(t, projectDir, "add", "-A")
+	serverGitCmd(t, projectDir, "commit", "-m", "init")
+	writeServerTestFile(t, filepath.Join(projectDir, "a.txt"), "v2\n")
+	writeServerTestFile(t, filepath.Join(projectDir, "staged.txt"), "staged\n")
+	serverGitCmd(t, projectDir, "add", "staged.txt")
+	writeServerTestFile(t, filepath.Join(projectDir, "new.txt"), "new\n")
+	writeServerTestFile(t, filepath.Join(projectDir, "ignored.txt"), "ignored\n")
+	if err := os.MkdirAll(filepath.Join(root, "frontend"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := workspace.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(ws)
+
+	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/changes", url.Values{"project": {"backend"}}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("changes status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var changesResp struct {
+		Supported bool   `json:"supported"`
+		Branch    string `json:"branch"`
+		Files     []struct {
+			Path     string `json:"path"`
+			Status   string `json:"status"`
+			Staged   bool   `json:"staged"`
+			Unstaged bool   `json:"unstaged"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &changesResp); err != nil {
+		t.Fatal(err)
+	}
+	if !changesResp.Supported || changesResp.Branch != "main" || len(changesResp.Files) != 3 {
+		t.Fatalf("changes response = %+v, want supported main with 3 files", changesResp)
+	}
+	byPath := map[string]int{}
+	for i, f := range changesResp.Files {
+		byPath[f.Path] = i
+	}
+	for path, status := range map[string]string{"a.txt": "modified", "new.txt": "untracked", "staged.txt": "added"} {
+		idx, ok := byPath[path]
+		if !ok {
+			t.Errorf("missing change %s in %+v", path, changesResp.Files)
+			continue
+		}
+		if changesResp.Files[idx].Status != status {
+			t.Errorf("change %s status = %q, want %q", path, changesResp.Files[idx].Status, status)
+		}
+	}
+	if _, ok := byPath["ignored.txt"]; ok {
+		t.Error("ignored.txt must not appear in changes")
+	}
+
+	projectsRec := doRequest(t, h, http.MethodGet, "/api/projects")
+	var projectsResp struct {
+		Projects []struct {
+			ID     string `json:"id"`
+			Git    bool   `json:"git"`
+			Branch string `json:"branch"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(projectsRec.Body.Bytes(), &projectsResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(projectsResp.Projects) != 2 || projectsResp.Projects[0].ID != "backend" || projectsResp.Projects[0].Branch != "main" {
+		t.Fatalf("projects = %+v, want backend with branch main", projectsResp.Projects)
+	}
+	if projectsResp.Projects[1].Branch != "" {
+		t.Fatalf("frontend branch = %q, want empty", projectsResp.Projects[1].Branch)
+	}
+
+	nonGit := doRequest(t, h, http.MethodGet, queryTarget("/api/changes", url.Values{"project": {"frontend"}}))
+	if nonGit.Code != http.StatusOK {
+		t.Fatalf("non-git changes status = %d, body = %s", nonGit.Code, nonGit.Body.String())
+	}
+	var nonGitResp struct {
+		Supported bool              `json:"supported"`
+		Files     []json.RawMessage `json:"files"`
+	}
+	if err := json.Unmarshal(nonGit.Body.Bytes(), &nonGitResp); err != nil {
+		t.Fatal(err)
+	}
+	if nonGitResp.Supported || nonGitResp.Files == nil || len(nonGitResp.Files) != 0 || !strings.Contains(nonGit.Body.String(), `"files":[]`) {
+		t.Fatalf("non-git changes = %s, want supported=false and empty files array", nonGit.Body.String())
+	}
+
+	if rec := doRequest(t, h, http.MethodGet, "/api/changes"); rec.Code != http.StatusBadRequest {
+		t.Errorf("missing project status = %d, want 400", rec.Code)
+	}
+	if rec := doRequest(t, h, http.MethodGet, queryTarget("/api/changes", url.Values{"project": {"missing"}})); rec.Code != http.StatusNotFound {
+		t.Errorf("missing project changes status = %d, want 404", rec.Code)
+	}
+}
+
+func TestChangesAPIBrokenGit(t *testing.T) {
+	root := t.TempDir()
+	writeServerTestFile(t, filepath.Join(root, "broken", ".git"), "garbage\n")
+	ws, err := workspace.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(ws)
+	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/changes", url.Values{"project": {"broken"}}))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("broken git changes status = %d, want 500 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var errResp struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatal(err)
+	}
+	if errResp.Error == "" {
+		t.Fatalf("error response = %s, want non-empty error", rec.Body.String())
 	}
 }

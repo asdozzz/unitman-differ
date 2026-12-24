@@ -14,24 +14,27 @@ import (
 	"strings"
 
 	"github.com/asdozzz/unitman-differ/internal/filetype"
+	"github.com/asdozzz/unitman-differ/internal/gitview"
 	"github.com/asdozzz/unitman-differ/internal/search"
 	"github.com/asdozzz/unitman-differ/internal/workspace"
 	"github.com/asdozzz/unitman-differ/internal/zipstream"
 )
 
 type Server struct {
-	ws *workspace.Workspace
+	ws  *workspace.Workspace
+	git *gitview.Service
 }
 
 type projectResponse struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Git  bool   `json:"git"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Git    bool   `json:"git"`
+	Branch string `json:"branch,omitempty"`
 }
 
 // New builds the HTTP handler for the given workspace.
 func New(ws *workspace.Workspace) http.Handler {
-	s := &Server{ws: ws}
+	s := &Server{ws: ws, git: gitview.New()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/projects", s.handleProjects)
 	mux.HandleFunc("GET /api/files", s.handleFiles)
@@ -40,6 +43,7 @@ func New(ws *workspace.Workspace) http.Handler {
 	mux.HandleFunc("GET /api/download", s.handleDownload)
 	mux.HandleFunc("GET /api/zip", s.handleZip)
 	mux.HandleFunc("GET /api/search", s.handleSearch)
+	mux.HandleFunc("GET /api/changes", s.handleChanges)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -57,7 +61,11 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		Projects []projectResponse `json:"projects"`
 	}{Projects: make([]projectResponse, 0, len(projects))}
 	for _, p := range projects {
-		resp.Projects = append(resp.Projects, projectResponse{ID: p.ID, Name: p.Name, Git: p.HasGit})
+		item := projectResponse{ID: p.ID, Name: p.Name, Git: p.HasGit}
+		if p.HasGit {
+			item.Branch = s.git.Branch(r.Context(), p.Dir)
+		}
+		resp.Projects = append(resp.Projects, item)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -253,6 +261,50 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		Results   []search.Result `json:"results"`
 		Truncated bool            `json:"truncated"`
 	}{Results: results, Truncated: truncated})
+}
+
+func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project")
+	if projectID == "" {
+		writeError(w, http.StatusBadRequest, "missing project")
+		return
+	}
+	project, err := s.ws.Project(projectID)
+	if err != nil {
+		writeWorkspaceError(w, err)
+		return
+	}
+	type fileChangeResponse struct {
+		Path     string `json:"path"`
+		Status   string `json:"status"`
+		Staged   bool   `json:"staged"`
+		Unstaged bool   `json:"unstaged"`
+	}
+	resp := struct {
+		Supported bool                 `json:"supported"`
+		Branch    string               `json:"branch,omitempty"`
+		Files     []fileChangeResponse `json:"files"`
+	}{Files: []fileChangeResponse{}}
+	if !project.HasGit {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	changes, err := s.git.Status(r.Context(), project.Dir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	resp.Supported = true
+	resp.Branch = s.git.Branch(r.Context(), project.Dir)
+	for _, change := range changes {
+		resp.Files = append(resp.Files, fileChangeResponse{
+			Path:     change.Path,
+			Status:   change.Status,
+			Staged:   change.Staged,
+			Unstaged: change.Unstaged,
+		})
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func writeWorkspaceError(w http.ResponseWriter, err error) {
