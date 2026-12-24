@@ -1,0 +1,243 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/asdozzz/unitman-differ/internal/workspace"
+)
+
+func writeServerTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newServerTestHandler(t *testing.T) (http.Handler, string) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "backend", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "frontend"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeServerTestFile(t, filepath.Join(root, "backend", "hello.txt"), "hello\n")
+	writeServerTestFile(t, filepath.Join(root, "backend", "bin.dat"), string([]byte{0, 1, 2, 0xff}))
+	writeServerTestFile(t, filepath.Join(root, "backend", "big.txt"), strings.Repeat("a", (2<<20)+1))
+	writeServerTestFile(t, filepath.Join(root, "backend", "pic.png"), string([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}))
+	writeServerTestFile(t, filepath.Join(root, "backend", ".git", "config"), "secret-config")
+	writeServerTestFile(t, filepath.Join(root, "secret.txt"), "top-secret")
+	writeServerTestFile(t, filepath.Join(root, "backend", "Beta", "b.txt"), "b")
+	writeServerTestFile(t, filepath.Join(root, "backend", "alpha", "a.txt"), "a")
+	writeServerTestFile(t, filepath.Join(root, "backend", "apple.txt"), "apple")
+	ws, err := workspace.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(ws), root
+}
+
+func doRequest(t *testing.T, h http.Handler, method, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, target, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func queryTarget(path string, values url.Values) string {
+	if len(values) == 0 {
+		return path
+	}
+	return path + "?" + values.Encode()
+}
+
+func TestProjectsAPI(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	rec := doRequest(t, h, http.MethodGet, "/api/projects")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Fatalf("Content-Type = %q, want JSON", got)
+	}
+	var resp struct {
+		Projects []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Git  bool   `json:"git"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Projects) != 2 {
+		t.Fatalf("projects = %+v, want 2", resp.Projects)
+	}
+	if resp.Projects[0].ID != "backend" || resp.Projects[0].Name != "backend" || !resp.Projects[0].Git {
+		t.Fatalf("projects[0] = %+v", resp.Projects[0])
+	}
+	if resp.Projects[1].ID != "frontend" || resp.Projects[1].Name != "frontend" || resp.Projects[1].Git {
+		t.Fatalf("projects[1] = %+v", resp.Projects[1])
+	}
+}
+
+func TestFilesAPI(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	rec := doRequest(t, h, http.MethodGet, queryTarget("/api/files", url.Values{"project": {"backend"}}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	var resp struct {
+		Path    string            `json:"path"`
+		Entries []workspace.Entry `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Path != "" {
+		t.Fatalf("path = %q, want empty", resp.Path)
+	}
+	var names []string
+	for _, entry := range resp.Entries {
+		names = append(names, entry.Name)
+	}
+	want := []string{"alpha", "Beta", "apple.txt", "big.txt", "bin.dat", "hello.txt", "pic.png"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("entries names = %v, want %v", names, want)
+	}
+	for _, entry := range resp.Entries {
+		if entry.Name == ".git" {
+			t.Fatal(".git must not be listed")
+		}
+	}
+	rec = doRequest(t, h, http.MethodGet, queryTarget("/api/files", url.Values{"project": {"backend"}, "path": {"alpha"}}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("subdir status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var subResp struct {
+		Path    string            `json:"path"`
+		Entries []workspace.Entry `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &subResp); err != nil {
+		t.Fatal(err)
+	}
+	if subResp.Path != "alpha" || len(subResp.Entries) != 1 || subResp.Entries[0].Path != "alpha/a.txt" {
+		t.Fatalf("subdir response = %+v", subResp)
+	}
+}
+
+func TestFileAPIKinds(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	tests := []struct {
+		name        string
+		path        string
+		wantKind    string
+		wantContent string
+		wantMIME    string
+	}{
+		{name: "text", path: "hello.txt", wantKind: "text", wantContent: "hello\n"},
+		{name: "binary", path: "bin.dat", wantKind: "binary"},
+		{name: "too large", path: "big.txt", wantKind: "too_large"},
+		{name: "image", path: "pic.png", wantKind: "image", wantMIME: "image/png"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := doRequest(t, h, http.MethodGet, queryTarget("/api/file", url.Values{"project": {"backend"}, "path": {tt.path}}))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			var got workspace.Preview
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Kind != tt.wantKind || got.Content != tt.wantContent || got.MIME != tt.wantMIME {
+				t.Fatalf("Preview = %+v, want kind=%q content=%q mime=%q", got, tt.wantKind, tt.wantContent, tt.wantMIME)
+			}
+		})
+	}
+}
+
+func TestAPIPathTraversal(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	requests := []struct {
+		path string
+		q    url.Values
+	}{
+		{path: "/api/file", q: url.Values{"project": {"backend"}, "path": {"../secret.txt"}}},
+		{path: "/api/file", q: url.Values{"project": {"backend"}, "path": {".git/config"}}},
+		{path: "/api/files", q: url.Values{"project": {"backend"}, "path": {"../../"}}},
+		{path: "/api/file", q: url.Values{"project": {"../backend"}, "path": {"hello.txt"}}},
+	}
+	for _, req := range requests {
+		rec := doRequest(t, h, http.MethodGet, queryTarget(req.path, req.q))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s?%s status = %d, want 400 (body=%s)", req.path, req.q.Encode(), rec.Code, rec.Body.String())
+		}
+		if bytes.Contains(rec.Body.Bytes(), []byte("top-secret")) || bytes.Contains(rec.Body.Bytes(), []byte("secret-config")) {
+			t.Errorf("%s?%s leaked secret in body", req.path, req.q.Encode())
+		}
+	}
+}
+
+func TestAPINotFound(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	requests := []struct {
+		path string
+		q    url.Values
+	}{
+		{path: "/api/files", q: url.Values{"project": {"missing"}}},
+		{path: "/api/files", q: url.Values{"project": {"backend"}, "path": {"missing"}}},
+		{path: "/api/file", q: url.Values{"project": {"backend"}, "path": {"missing.txt"}}},
+	}
+	for _, req := range requests {
+		rec := doRequest(t, h, http.MethodGet, queryTarget(req.path, req.q))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s?%s status = %d, want 404 (body=%s)", req.path, req.q.Encode(), rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestAPIMissingParams(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	requests := []string{
+		"/api/files",
+		"/api/file",
+		queryTarget("/api/file", url.Values{"project": {"backend"}}),
+		queryTarget("/api/file", url.Values{"path": {"hello.txt"}}),
+	}
+	for _, target := range requests {
+		rec := doRequest(t, h, http.MethodGet, target)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s status = %d, want 400 (body=%s)", target, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestAPIMethodNotAllowed(t *testing.T) {
+	h, _ := newServerTestHandler(t)
+	for _, target := range []string{"/api/projects", "/api/files", "/api/file"} {
+		rec := doRequest(t, h, http.MethodPost, target)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s status = %d, want 405", target, rec.Code)
+		}
+	}
+}
